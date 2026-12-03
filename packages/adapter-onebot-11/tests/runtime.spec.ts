@@ -800,6 +800,58 @@ describe('OneBot 11 normalized inbound', () => {
     }
   })
 
+  it('accepts messages from members whose card or group name is only whitespace', async () => {
+    const protocol = await protocolEndpoint(() => undefined)
+    const fake = createFakeContext()
+    const channelNames: (string | undefined)[] = []
+    const memberNames: (string | undefined)[] = []
+    const ensureChannel = fake.context.channels.ensure
+    const ensureMember = fake.context.members.ensure
+    // The host trims names and rejects empty ones, which would drop the whole message.
+    const hostName = (name: string | undefined): string | undefined => {
+      if (name !== undefined && name.trim().length === 0) throw new Error('displayName must not be blank')
+      return name
+    }
+    Object.defineProperty(fake.context.channels, 'ensure', {
+      value: (input: Parameters<typeof ensureChannel>[0]) => {
+        channelNames.push(hostName(input.displayName))
+        return ensureChannel(input)
+      },
+    })
+    Object.defineProperty(fake.context.members, 'ensure', {
+      value: (input: Parameters<typeof ensureMember>[0]) => {
+        memberNames.push(hostName(input.displayName))
+        return ensureMember(input)
+      },
+    })
+    const runtime = new OneBot11Runtime({
+      context: fake.context,
+      config: { endpoint: protocol.endpoint, capturePokeEvents: false, captureMessageReactionEvents: false },
+    })
+    await runtime.start()
+    await waitFor(
+      () => runtime['capabilities'] !== undefined && fake.diagnostics.some(({ status }) => status === 'connected'),
+    )
+    const socket = [...protocol.server.clients][0]!
+    const groupMessage = (messageId: number, groupName: string, sender: Record<string, unknown>) =>
+      JSON.stringify({
+        time: 123,
+        post_type: 'message',
+        message_type: 'group',
+        group_id: 70005,
+        group_name: groupName,
+        sender: { user_id: 80005, ...sender },
+        message_id: messageId,
+        message: [{ type: 'text', data: { text: '你好' } }],
+      })
+    socket.send(groupMessage(20005, '　', { card: '　 ', nickname: '  成员戊  ' }))
+    socket.send(groupMessage(20006, ' ', { card: ' ', nickname: ' ' }))
+    await waitFor(() => fake.events.length === 2)
+    expect(channelNames).toEqual([undefined, undefined])
+    expect(memberNames).toEqual(['成员戊', undefined])
+    await runtime.stop()
+  })
+
   it('marks pictures the endpoint reports as stickers and leaves ordinary pictures unmarked', async () => {
     const protocol = await protocolEndpoint(() => undefined)
     const fake = createFakeContext()

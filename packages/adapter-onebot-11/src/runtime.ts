@@ -770,14 +770,15 @@ export class OneBot11Runtime implements AdapterConnectionRuntime {
     const channelId = await this.#context.channels.ensure({
       platformChannelId,
       kind: messageType === 'group' ? 'group' : 'direct',
-      ...(messageType === 'group' && textValue(event['group_name'])
-        ? { displayName: textValue(event['group_name'])! }
+      ...(messageType === 'group' && compactNoticeText(event['group_name'])
+        ? { displayName: compactNoticeText(event['group_name'])! }
         : {}),
       observedAt: now,
     })
     if (messageType === 'private' && groupId) await this.#context.state.save(`private-source/${channelId}`, { groupId })
     const sender = oneBotObject(event['sender'])
-    const displayName = textValue(sender?.['card']) || textValue(sender?.['nickname'])
+    // QQ allows whitespace-only cards; the host rejects blank names, which would drop the whole message.
+    const displayName = compactNoticeText(sender?.['card']) ?? compactNoticeText(sender?.['nickname'])
     const senderMemberId = await this.#context.members.ensure({
       channelId,
       platformUserId: userId,
