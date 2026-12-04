@@ -21,11 +21,14 @@ runs:
     # changed since the cache was saved.
     - id: version
       shell: bash
-      run: echo "playwright=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      # ImageOS (e.g. ubuntu24) is a runner environment variable, not readable through the `env` context.
+      run: |
+        echo "image=$ImageOS" >> "$GITHUB_OUTPUT"
+        echo "playwright=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
     - uses: actions/cache@v4
       with:
         path: ~/apt-archives
-        key: playwright-apt-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ steps.version.outputs.playwright }}-${{ inputs.browsers }}-${{ inputs.packages }}
+        key: playwright-apt-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.image }}-${{ steps.version.outputs.playwright }}-${{ inputs.browsers }}-${{ inputs.packages }}
     - name: Keep downloaded packages in the cached directory
       shell: bash
       run: |
