@@ -1,0 +1,43 @@
+name: Install Playwright browsers
+description: Installs Playwright browsers and their system packages, keeping the downloaded .deb files in the Actions cache.
+inputs:
+  browsers:
+    description: Browsers to install, as passed to `playwright install`.
+    required: true
+  packages:
+    description: Extra apt packages to install alongside them, kept in the same cache.
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    # security.ubuntu.com is not always reachable from GitHub's runners; their Azure mirror carries the same
+    # security pocket, and apt still checks every package against Ubuntu's signing keys.
+    - name: Use the Azure mirror for Ubuntu security updates
+      shell: bash
+      run: grep -rlE 'security\.ubuntu\.com' /etc/apt | xargs -r sudo sed -i -E 's#https?://security\.ubuntu\.com#http://azure.archive.ubuntu.com#g'
+    # The mirror sometimes serves tens of kB/s, and downloading the ~35 MB of fonts and graphics libraries then takes
+    # longer than the job's whole time limit. Keeping the .deb files in the Actions cache makes apt download only what
+    # changed since the cache was saved.
+    - id: version
+      shell: bash
+      run: echo "playwright=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v4
+      with:
+        path: ~/apt-archives
+        key: playwright-apt-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ steps.version.outputs.playwright }}-${{ inputs.browsers }}-${{ inputs.packages }}
+    - name: Keep downloaded packages in the cached directory
+      shell: bash
+      run: |
+        mkdir -p ~/apt-archives/partial
+        printf 'Dir::Cache::Archives "%s/apt-archives/";\nAPT::Keep-Downloaded-Packages "true";\n' "$HOME" \
+          | sudo tee /etc/apt/apt.conf.d/99-ci-apt-archives > /dev/null
+    - shell: bash
+      run: pnpm exec playwright install --with-deps ${{ inputs.browsers }}
+    - if: inputs.packages != ''
+      shell: bash
+      run: sudo apt-get install -y --no-install-recommends ${{ inputs.packages }}
+    # apt hands partial/ to its _apt sandbox user; give the directory back so the cache can save it.
+    - name: Make the downloaded packages readable for the cache
+      shell: bash
+      run: sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
