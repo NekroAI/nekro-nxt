@@ -805,8 +805,8 @@ describe('OneBot 11 normalized inbound', () => {
     const fake = createFakeContext()
     const channelNames: (string | undefined)[] = []
     const memberNames: (string | undefined)[] = []
-    const ensureChannel = fake.context.channels.ensure
-    const ensureMember = fake.context.members.ensure
+    const ensureChannel = fake.context.channels.ensure.bind(fake.context.channels)
+    const ensureMember = fake.context.members.ensure.bind(fake.context.members)
     // The host trims names and rejects empty ones, which would drop the whole message.
     const hostName = (name: string | undefined): string | undefined => {
       if (name !== undefined && name.trim().length === 0) throw new Error('displayName must not be blank')
