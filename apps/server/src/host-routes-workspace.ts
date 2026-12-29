@@ -1,3 +1,4 @@
+import { AcpConfigError } from './antigravity/model.js'
 import { recognizeCommand } from '@nekro-nxt/contracts'
 import { viewerKeyFromRequest } from './viewer.js'
 import { agentOutboundOrder } from './extension-outbound.js'
@@ -87,6 +88,26 @@ export function registerWorkspaceRoutes({
   broadcastExtensionsChanged,
   projections,
 }: HostRouteContext): () => void {
+  registerRoute({
+    kind: 'exact',
+    path: HostApiContracts.antigravityAccount.path,
+    handler: async (req, res) => {
+      if (req.method !== 'POST') return writeError(res, 405, 'method-not-allowed', 'Method not allowed.')
+      try {
+        const contract = HostApiContracts.antigravityAccount
+        const input = contract.parseRequest(await readJsonBody(req))
+        writeContractJson(res, 200, contract, await runtime.sessions.manageAccount(input))
+      } catch (error) {
+        // Never echo a malformed code, CLI output or OAuth URL in an error.
+        writeError(
+          res,
+          400,
+          'antigravity-account',
+          error instanceof AcpConfigError ? error.message : '账号操作失败，请刷新登录状态后重试。',
+        )
+      }
+    },
+  })
   registerRoute({
     kind: 'exact',
     path: HostApiContracts.antigravityOptions.path,

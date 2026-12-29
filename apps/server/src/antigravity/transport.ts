@@ -55,10 +55,34 @@ export async function checkProfile() {
   ).catch(() => undefined)
   if (!result) throw new AcpConfigError('无法连接 Docker，请在服务端启动 Docker 并检查权限。')
   if (!result.stdout.split(/\r?\n/).includes(name))
-    throw new AcpConfigError(
-      '尚未设置独立账号。请在服务端运行 bash scripts/antigravity.sh prepare 和 bash scripts/antigravity.sh login。',
-    )
+    throw new AcpConfigError('尚未设置独立账号。请在服务端运行 bash scripts/antigravity.sh prepare。')
   return name
+}
+
+function containerArgs(name: string, profile: string) {
+  return [
+    'run',
+    '--name',
+    name,
+    '--rm',
+    '-i',
+    '--pull=never',
+    '--read-only',
+    '--env=HOME=/profile',
+    '--tmpfs',
+    '/tmp:rw,size=256m',
+    '--cap-drop',
+    'ALL',
+    '--security-opt=no-new-privileges',
+    '--pids-limit',
+    '128',
+    '--mount',
+    'type=volume,src=' + profile + ',dst=/profile',
+  ]
+}
+
+export function accountDockerArgs(name: string, profile: string, args: readonly string[]) {
+  return [...containerArgs(name, profile), '--entrypoint', '/usr/local/bin/agy', image, ...args]
 }
 
 // The account volume is the only writable persistent mount. Never import a host CLI, HOME or its environment.
@@ -72,23 +96,7 @@ export const launchAntigravity: AcpLaunch = async () => {
     const proc = spawn(
       'docker',
       [
-        'run',
-        '--name',
-        name,
-        '--rm',
-        '-i',
-        '--pull=never',
-        '--read-only',
-        '--env=HOME=/profile',
-        '--tmpfs',
-        '/tmp:rw,size=256m',
-        '--cap-drop',
-        'ALL',
-        '--security-opt=no-new-privileges',
-        '--pids-limit',
-        '128',
-        '--mount',
-        'type=volume,src=' + profile + ',dst=/profile',
+        ...containerArgs(name, profile),
         '--mount',
         'type=bind,src=' + settings + ',dst=/profile/.gemini/antigravity-cli/settings.json,readonly',
         image,

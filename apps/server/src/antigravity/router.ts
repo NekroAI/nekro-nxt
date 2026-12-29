@@ -2,10 +2,11 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { client, RequestError, type ClientConnection } from '@agentclientprotocol/sdk'
 import { SessionModelUnavailableError, type AgentSessionDriver } from '@nekro-nxt/channel-runtime'
-import { ANTIGRAVITY_ENGINE, type ChannelId, type HostApiResponse } from '@nekro-nxt/contracts'
+import { ANTIGRAVITY_ENGINE, type ChannelId, type HostApiRequest, type HostApiResponse } from '@nekro-nxt/contracts'
 import type { AgentModelSelection, AssetService } from '@nekro-nxt/core'
 import type { SqliteCoreRepository } from '@nekro-nxt/storage-sqlite'
 import type { AgentImageDiagnostics, ChannelMemberRelations } from '../session-image-context.js'
+import { AntigravityAccount } from './account.js'
 import { AcpDriver, AcpReplyError } from './driver.js'
 import { AcpJournal } from '@nekro-nxt/storage-sqlite'
 import { AcpChannel } from './channel.js'
@@ -26,13 +27,16 @@ const message = (error: unknown) =>
   error instanceof AcpConfigError
     ? error.message
     : error instanceof RequestError && error.code === -32000
-      ? '请在服务端运行 bash scripts/antigravity.sh login 登录独立账号。'
+      ? '请在「设置 → Antigravity」登录独立账号。'
       : error instanceof RequestError && error.code === -32002
         ? '找不到原来的 Antigravity 会话。请清空上下文后重试。'
         : 'Antigravity 连接失败。请检查独立账号、Docker 和网络。'
 
 // Bind by immutable revision at creation, then by the persisted local session id, even after the agent changes engines.
 export class SessionRouter implements AgentSessionDriver {
+  private readonly account = new AntigravityAccount()
+  private changingAccount = false
+  private opening = 0
   private peer: Peer | undefined
   private starting: Promise<Peer> | undefined
   private journal: AcpJournal | undefined
@@ -138,7 +142,31 @@ export class SessionRouter implements AgentSessionDriver {
     }
   }
 
+  async manageAccount(input: HostApiRequest<'antigravityAccount'>) {
+    if (this.disposed || this.changingAccount) throw new AcpConfigError('账号操作尚未结束，请稍后重试。')
+    if (input.action === 'status' || input.action === 'usage' || input.action === 'cancel')
+      return this.account.request(input)
+    const peer = this.peer
+    if (
+      this.starting ||
+      this.runningChecks.size ||
+      this.opening ||
+      (peer && [...peer.driver.sessions.values()].some((s) => !!s.draining || !!s.active))
+    ) {
+      throw new AcpConfigError('Antigravity 正在工作，请等当前任务结束再试。')
+    }
+    this.changingAccount = true
+    try {
+      return await this.account.request(input, async () => {
+        if (peer) await this.stop(peer)
+      })
+    } finally {
+      this.changingAccount = false
+    }
+  }
+
   private async ready() {
+    if (this.changingAccount) throw new AcpConfigError('正在更新 Antigravity 账号，请稍后重试。')
     if (this.disposed) throw new Error('服务已停止。')
     if (this.peer && !this.peer.connection.signal.aborted) return this.peer
     this.starting ??= this.start().finally(() => {
@@ -204,6 +232,7 @@ export class SessionRouter implements AgentSessionDriver {
     }
   }
   private async open(input: Opening) {
+    this.opening++
     try {
       const { driver, connection } = await this.ready()
       const id = await this.limited(connection, driver.createSession(input))
@@ -211,6 +240,8 @@ export class SessionRouter implements AgentSessionDriver {
       return id
     } catch (error) {
       throw new SessionModelUnavailableError(message(error))
+    } finally {
+      this.opening--
     }
   }
   createSession(input: Opening) {
@@ -331,6 +362,7 @@ export class SessionRouter implements AgentSessionDriver {
     this.disposed = true
     clearTimeout(this.timer)
     this.listeners.clear()
+    await this.account.dispose()
     await this.starting?.catch(() => undefined)
     await Promise.allSettled(this.runningChecks.values())
     try {

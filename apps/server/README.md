@@ -108,7 +108,7 @@ Spill 由 Server 自有的 DSH `SpillStore` 实现写入 `dataRoot/dsh/spill/`�
 
 [SessionRouter](src/antigravity/router.ts) 在创建会话时按固定的 AgentRevision 选择驱动。模型引用中的 `nxt:acp:antigravity` 是保留的运行引擎标识，模型编号与思考强度来自 agy。其余模型仍交给 DSH。已有智能体不迁移。切换引擎按不兼容配置换代，收尾和交接仍交给原驱动。内置、群聊与私聊共用 ChannelRuntime、Adapter 和出站处理。只有通信工具产生可见发言。
 
-管理员从仓库根目录运行以下命令。需要 Docker 引擎能从容器通过 `host.docker.internal` 访问服务端回环端口，且服务端进程能执行 Docker CLI。已验证本机 OrbStack 环境。默认的单容器部署没有这项能力。不要把 Docker 套接字挂进智能体容器。
+管理员从仓库根目录运行第一条命令准备镜像和账号卷，再到「设置 → Antigravity」登录和查询额度。后两条命令供终端操作。需要 Docker 引擎能从容器通过 `host.docker.internal` 访问服务端回环端口，且服务端进程能执行 Docker CLI。已验证本机 OrbStack 环境。默认的单容器部署没有这项能力。不要把 Docker 套接字挂进智能体容器。
 
 ```bash
 bash scripts/antigravity.sh prepare
@@ -116,7 +116,7 @@ bash scripts/antigravity.sh login
 bash scripts/antigravity.sh usage
 ```
 
-[准备脚本](../../scripts/antigravity.sh)核对 Google 清单、固定版本和 SHA-512，构建 `nxt-agy:1.6.5`。登录只在交互终端中完成。正式账号保存在带专用标签的 Docker 卷 `nxt-agy-profile`，与本机 agy 和下方试验卷分开。同一 Docker 宿主的多个实例分别设置 `NEKRO_ANTIGRAVITY_PROFILE=nxt-agy-profile-<实例名>`，实例名使用小写字母、数字、下划线和连字符。准备、登录和启动 Server 使用相同的值。一个实例的 Antigravity 智能体共用该账号。
+[准备脚本](../../scripts/antigravity.sh)核对 Google 清单、固定版本和 SHA-512，构建 `nxt-agy:1.6.5`。[账号管理](src/antigravity/account.ts)通过 `POST /api/antigravity/account` 调用固定的登录、状态、退出和额度命令。网页登录使用 `agy login --no-browser`，授权码通过标准输入提交。授权请求五分钟后过期，服务停止时关闭待授权容器。切换先退出再登录，运行中的回复结束前拒绝切换。正式账号保存在带专用标签的 Docker 卷 `nxt-agy-profile`，与本机 agy 和下方试验卷分开。同一 Docker 宿主的多个实例分别设置 `NEKRO_ANTIGRAVITY_PROFILE=nxt-agy-profile-<实例名>`，实例名使用小写字母、数字、下划线和连字符。准备、登录和启动 Server 使用相同的值。一个实例的 Antigravity 智能体共用该账号。
 
 - [驱动](src/antigravity/driver.ts)按需启动 agy，采用 ACP v1 和每会话独立进程。管理接口 `POST /api/antigravity/options` 通过空会话读取模型和思考强度，不提交推理请求。服务端新建、编辑和恢复时校验所选配置。网络或账号异常时不回退到系统登录或 DSH。
 - [频道输入](src/antigravity/channel.ts)包含人设、频道指令、笔记、成员、时间、引用、标注和唤醒原因。已授权的图片和音频在单次输入中按内容去重，合计上限 4 MiB。切换到新的 ACP 会话后，交接内容随首次输入带入。ACP 交出最近 30 条里的频道摘录，最多 6000 字符，清空会话时不交接。

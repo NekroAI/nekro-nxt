@@ -1,7 +1,7 @@
 ---
 summary: 新建智能体：起名、选模型、写设定，创建后在资料页里管理。
 ui: [智能体]
-routes: [/agents]
+routes: [/agents, /settings/antigravity]
 keywords: [Antigravity, ACP, 运行引擎, 智能体, 新建智能体, 创建, 角色, 机器人, 改名, 删除智能体]
 flow: quickstart
 ---
@@ -28,17 +28,20 @@ flow: quickstart
 
 在「智能体 → 模型 → 运行引擎」选择 Antigravity。新建和编辑时都可以选择。一个智能体绑定的所有频道共用所选引擎，包括已经绑定的群聊。保存前请确认可以把频道消息、相关历史、笔记和附件发给 Google，并了解账号使用风险和额度消耗。
 
-### 管理员准备独立账号
+### 登录独立账号
 
-服务端需要能运行 Docker，容器需要能通过 `host.docker.internal` 访问服务端的本机回环端口。默认的单容器安装不具备这项条件。管理员在服务端的 NekroNXT 源码根目录依次运行：
+1. 打开「设置 → Antigravity」，点「登录 Antigravity」。也可以从智能体的「独立账号 → 管理账号」打开设置。
+2. 点「打开 Google 授权页」，在新页面选择账号并授权。保留原来的设置页。
+3. 回到设置页，粘贴授权码或完整回调地址，点「完成登录」。链接五分钟内有效，过期后重新登录。
+4. 核对登录邮箱，点「查询额度」查看剩余比例和重置时间。授权码只填在你的 NXT 设置页。
 
-```bash
-bash scripts/antigravity.sh prepare
-bash scripts/antigravity.sh login
-bash scripts/antigravity.sh usage
-```
+同一实例中的 Antigravity 智能体共用这个账号。登录保存在独立的 Docker 卷中，电脑上原有的 agy 登录和试验账号都不会自动带入。
 
-第二条命令会引导你登录。授权码只填在这个终端里。第三条查看账号额度。登录保存在独立的 Docker 卷中，同一实例中的 Antigravity 智能体共用这份额度。电脑上原有的 agy 登录和试验账号都不会自动带入。
+「退出登录」和「切换账号」会让使用 Antigravity 的智能体暂停响应。等当前任务结束再操作。切换时先退出原账号，取消新授权后仍需重新登录。重新登录后，已有频道的消息和历史可能会发送给新账号。
+
+### 首次准备服务端
+
+已能看到「登录 Antigravity」时可以跳过。服务端需要能运行 Docker，容器需要能通过 `host.docker.internal` 访问服务端的本机回环端口。默认的单容器安装不具备这项条件。管理员在服务端的 NekroNXT 源码根目录运行 `bash scripts/antigravity.sh prepare`，然后回到设置页点「刷新状态」。
 
 ### 选择模型和绑定频道
 

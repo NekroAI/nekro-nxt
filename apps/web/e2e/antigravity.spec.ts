@@ -81,3 +81,77 @@ for (const width of [375, 1440]) {
     },
   )
 }
+
+for (const width of [375, 1440]) {
+  test('manages the independent Antigravity account at ' + width + 'px', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    await page.setViewportSize({ width, height: 900 })
+    await installSnapshotHealthRoutes(page, productSnapshot)
+    await installWorkspaceRoutes(page, () => productSnapshot)
+    await page.route('**/api/snapshot', (route) => route.fulfill({ json: productSnapshot }))
+    let logged = false
+    const account = 'observatory@example.invalid'
+    const id = 'f0000000-0000-4000-8000-000000000001'
+    await page.route('**/api/antigravity/account', (route) => {
+      const body = HostApiContracts.antigravityAccount.parseRequest(route.request().postDataJSON())
+      if (body.action === 'start')
+        return route.fulfill({
+          json: {
+            state: 'pending',
+            id,
+            url: 'https://accounts.google.com/o/oauth2/auth?example=1',
+            expiresAt: Date.now() + 300000,
+          },
+        })
+      if (body.action === 'finish') {
+        expect(body.id).toBe(id)
+        if (body.code !== 'example')
+          return route.fulfill({ status: 400, json: { error: { code: 'denied', message: '授权未完成，请重试。' } } })
+        logged = true
+      }
+      if (body.action === 'logout') {
+        expect(body.account).toBe(account)
+        logged = false
+      }
+      if (body.action === 'usage')
+        return route.fulfill({
+          json: {
+            state: 'signed-in',
+            account,
+            quotas: [{ group: '星图', name: '每周额度', remaining: 0.756, reset: '2030-01-01T08:00:00Z' }],
+          },
+        })
+      return route.fulfill({ json: logged ? { state: 'signed-in', account } : { state: 'signed-out' } })
+    })
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const fits = async () =>
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await page.goto('/settings/antigravity')
+    await button('登录 Antigravity').click()
+    await expect(button('完成登录')).toBeDisabled()
+    await expect(page.locator('#agy-code')).toHaveAttribute('type', 'password')
+    await page.screenshot({ path: '.local/agy-login-' + width + '.png', animations: 'disabled' })
+    await fits()
+    await page.locator('#agy-code').fill('wrong')
+    await button('完成登录').click()
+    await expect(page.getByText('授权未完成，请重试。')).toBeVisible()
+    await button('登录 Antigravity').click()
+    await page.locator('#agy-code').fill('example')
+    await button('完成登录').click()
+    await expect(page.getByText(account, { exact: false })).toBeVisible()
+    await button('查询额度').click()
+    await expect(page.getByText('75.6%')).toBeVisible()
+    await page.screenshot({ path: '.local/agy-quotas-' + width + '.png', animations: 'disabled' })
+    await fits()
+    await button('退出登录').click()
+    await page.getByRole('dialog').getByRole('button', { name: '取消' }).click()
+    expect(logged).toBe(true)
+    await button('切换账号').click()
+    await button('退出并重新登录').click()
+    await button('取消登录').click()
+    await expect(button('登录 Antigravity')).toBeVisible()
+    expect(logged).toBe(false)
+    expect(errors).toEqual([])
+  })
+}

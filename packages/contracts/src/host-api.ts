@@ -3791,6 +3791,55 @@ export const HostApiContracts = {
     response: z.object({ events: z.array(HostConnectionEventSchema), hasMore: z.boolean() }).strict(),
     error: HostApiErrorSchema,
   }),
+  antigravityAccount: defineContract({
+    method: 'POST',
+    path: '/api/antigravity/account',
+    params: EmptyParamsSchema,
+    request: z.discriminatedUnion('action', [
+      z.object({ action: z.literal('status') }).strict(),
+      z.object({ action: z.literal('start') }).strict(),
+      z
+        .object({
+          action: z.literal('finish'),
+          id: z.uuid(),
+          code: z
+            .string()
+            .trim()
+            .min(1)
+            .max(4096)
+            .regex(/^[^\s\p{Cc}]+$/u),
+        })
+        .strict(),
+      z.object({ action: z.literal('cancel'), id: z.uuid() }).strict(),
+      z.object({ action: z.literal('logout'), account: NonEmptyStringSchema }).strict(),
+      z.object({ action: z.literal('usage'), account: NonEmptyStringSchema }).strict(),
+    ]),
+    response: z.discriminatedUnion('state', [
+      z.object({ state: z.literal('signed-out') }).strict(),
+      z
+        .object({
+          state: z.literal('pending'),
+          id: z.uuid(),
+          url: z.url().startsWith('https://accounts.google.com/'),
+          expiresAt: z.number().int(),
+        })
+        .strict(),
+      z
+        .object({
+          state: z.literal('signed-in'),
+          account: NonEmptyStringSchema,
+          quotas: z
+            .array(
+              z
+                .object({ group: z.string(), name: z.string(), remaining: z.number().min(0).max(1), reset: z.string() })
+                .strict(),
+            )
+            .optional(),
+        })
+        .strict(),
+    ]),
+    error: HostApiErrorSchema,
+  }),
   antigravityOptions: defineContract({
     method: 'POST',
     path: '/api/antigravity/options',

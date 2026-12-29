@@ -152,9 +152,18 @@ export function EnginePicker({
               }
               description="绑定频道后，消息、附件和相关历史会发送给 Google，并消耗独立账号的额度。请确认你接受账号使用风险。"
             >
-              <Button size="small" disabled={busy} onClick={engine.retry}>
-                {error ? '重新连接' : '刷新模型'}
-              </Button>
+              <div>
+                <Button
+                  size="small"
+                  variant="ghost"
+                  onClick={() => window.open('/settings/antigravity', '_blank', 'noopener,noreferrer')}
+                >
+                  管理账号
+                </Button>
+                <Button size="small" disabled={busy} onClick={engine.retry}>
+                  {error ? '重新连接' : '刷新模型'}
+                </Button>
+              </div>
             </PropertyRow>
             {options && (
               <PropertyRow label="主模型" badge={options.image ? <Chip tone="ok">支持视觉</Chip> : undefined}>

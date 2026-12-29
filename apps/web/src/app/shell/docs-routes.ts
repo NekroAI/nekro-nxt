@@ -7,6 +7,7 @@ export const DOCS_ROUTES: readonly (readonly [route: string, page: string])[] = 
   ['/settings/accounts', 'ops/credentials'],
   ['/settings/addons', 'extensions/addons'],
   ['/settings/administrators', 'channels/admins-commands'],
+  ['/settings/antigravity', 'agents/create'],
   ['/settings/chat', 'models/choosing'],
   ['/settings/commands', 'channels/admins-commands'],
   ['/settings/conversations', 'agents/sub-conversations'],

@@ -52,6 +52,7 @@ it('routes an agent through the real server, an internal channel and a group ada
     launched = 0,
     closes = 0,
     requests = 0
+  let checkBusy: (() => Promise<void>) | undefined
   const deliveries: string[] = []
   const endpoints = new Map<string, McpServerHttp>()
   const configOptions = [
@@ -93,6 +94,7 @@ it('routes an agent through the real server, an internal channel and a group ada
       const mcp = new Client({ name: 'fixture', version: '1' })
       try {
         requests++
+        await checkBusy?.()
         await client.notify('session/update', {
           sessionId: params.sessionId,
           update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'private-output' } },
@@ -165,6 +167,12 @@ it('routes an agent through the real server, an internal channel and a group ada
   }
   try {
     const runtime = await start()
+    checkBusy = async () => {
+      await expect(
+        runtime.sessions.manageAccount({ action: 'finish', id: 'unknown', code: 'example' }),
+      ).rejects.toThrow('正在工作')
+      checkBusy = undefined
+    }
     const web = new Context()
     await web.plugin(WebServer, { host: '127.0.0.1', port: 0 })
     const api = createNekroHostApi(web.webServer, runtime)
@@ -177,6 +185,10 @@ it('routes an agent through the real server, an internal channel and a group ada
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(body),
         })
+      const invalidCode = await post('/api/antigravity/account', { action: 'finish', code: 'private-example' })
+      expect(invalidCode.status).toBe(400)
+      expect(invalidCode.headers.get('cache-control')).toBe('no-store')
+      expect(await invalidCode.text()).not.toContain('private-example')
       const options = await post('/api/antigravity/options', {})
       expect(HostApiContracts.antigravityOptions.parseResponse(await options.json()).models).toEqual(['fictional'])
       const model = { provider: ANTIGRAVITY_ENGINE, model: 'fictional' }
@@ -199,6 +211,7 @@ it('routes an agent through the real server, an internal channel and a group ada
       const id = runtime.repository.getActiveEpisode(created.channelId, created.agentId)!.dshSessionId!
       expect(id.startsWith('acp-')).toBe(true)
       await runtime.sessions.whenIdle(id)
+      expect(checkBusy).toBeUndefined()
       expect(runtime.sessions.snapshot(id)?.turns[0]?.producedReply).toBe(true)
       const connection = await runtime.createConnection({ adapterKey: 'acp-group' })
       const group = runtime.core.createChannel({

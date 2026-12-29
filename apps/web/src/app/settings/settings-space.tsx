@@ -1,7 +1,9 @@
+import { AntigravitySection } from './antigravity-section.js'
 import { presetByKey } from '../../provider-presets.js'
 import { CommandsSection } from './commands-section.js'
 import { SectionHead } from './section-head.js'
 import {
+  Orbit,
   Bell,
   Blocks,
   ChevronRight,
@@ -105,6 +107,7 @@ const GROUPS = [
 
 const SECTIONS = [
   { key: 'models', label: '模型', group: 'runtime', icon: <Cpu size={16} /> },
+  { key: 'antigravity', label: 'Antigravity', group: 'runtime', icon: <Orbit size={16} /> },
   { key: 'dsh', label: 'DSH 插件', group: 'runtime', icon: <Blocks size={16} /> },
   { key: 'chat', label: '聊天', group: 'runtime', icon: <MessageCircle size={16} /> },
   { key: 'conversations', label: '子对话', group: 'runtime', icon: <MessagesSquare size={16} /> },
@@ -243,6 +246,7 @@ export default function SettingsSpace() {
               <CommandsSection />
             </>
           ) : null}
+          {section === 'antigravity' ? <AntigravitySection /> : null}
           {section === 'logs' ? <LogSettings /> : null}
           {section === 'adapters' ? <Adapters /> : null}
           {section === 'chat' ? <Chat /> : null}
