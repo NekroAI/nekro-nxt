@@ -48,7 +48,9 @@ export async function openChildHooks(receive: HookReceiver) {
   const handlers = [{ type: 'command', command }]
   const tools = [{ matcher: '.*', hooks: handlers }]
   return {
-    stopped: stopped.signal,
+    get stopped(): AbortSignal {
+      return stopped.signal
+    },
     config: { 'nekro-nxt': { SessionStart: handlers, PreToolUse: tools, PostToolUse: tools, Stop: handlers } },
     activate(this: void, remote: string, signal: AbortSignal) {
       const active = new Int32Array(new SharedArrayBuffer(4))
