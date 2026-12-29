@@ -50,7 +50,7 @@ import type {
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import sharp from 'sharp'
+import sharp, { type Metadata as SharpMetadata } from 'sharp'
 import { z } from 'zod'
 import type { SessionRegistry } from './session-registry.js'
 import {
@@ -144,6 +144,13 @@ export const stillRequestImage = async (
 
 export const DSH_IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
 
+const SUPPORTED_SHARP_IMAGE_FORMATS: Readonly<Record<string, (typeof DSH_IMAGE_MEDIA_TYPES)[number]>> = {
+  png: 'image/png',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+}
+
 export const DshImageMediaTypeSchema = z.enum(DSH_IMAGE_MEDIA_TYPES)
 
 /** Long side of a picture an extension tool returns at high detail. */
@@ -216,15 +223,43 @@ export class NekroAssetAttachmentStore extends AttachmentStore {
   }
 
   async validateImage(input: SaveImageAttachment): Promise<void> {
-    const metadata = await sharp(input.data).metadata()
-    if (
-      !metadata.width ||
-      !metadata.height ||
-      metadata.width > this.imageLimits.maxImageDimension ||
-      metadata.height > this.imageLimits.maxImageDimension ||
-      metadata.width * metadata.height > this.imageLimits.maxImagePixels
-    ) {
-      throw new Error('Image dimensions are unavailable or exceed the configured limit.')
+    this.validateImageBatch([input])
+    if (input.data.byteLength === 0) {
+      throw new AttachmentError('图片内容为空。', 'INVALID_IMAGE')
+    }
+    if (input.data.byteLength > this.imageLimits.maxImageBytes) {
+      throw new AttachmentError(
+        `图片超过 ${this.imageLimits.maxImageBytes / 1024 / 1024} MB，无法读取。`,
+        'IMAGE_TOO_LARGE',
+      )
+    }
+    const image = sharp(input.data, { failOn: 'error', limitInputPixels: false })
+    let metadata: SharpMetadata
+    try {
+      metadata = await image.metadata()
+    } catch (cause) {
+      throw new AttachmentError('图片内容损坏或不是支持的 PNG、JPEG、WebP、GIF 格式。', 'INVALID_IMAGE', { cause })
+    }
+    const actualMediaType = metadata.format === undefined ? undefined : SUPPORTED_SHARP_IMAGE_FORMATS[metadata.format]
+    if (actualMediaType !== input.mediaType) {
+      throw new AttachmentError('图片格式与声明的类型不一致。', 'IMAGE_TYPE_MISMATCH')
+    }
+    if (!metadata.width || !metadata.height) {
+      throw new AttachmentError('无法读取图片尺寸。', 'INVALID_IMAGE')
+    }
+    if (metadata.width > this.imageLimits.maxImageDimension || metadata.height > this.imageLimits.maxImageDimension) {
+      throw new AttachmentError(
+        `图片尺寸超过 ${this.imageLimits.maxImageDimension}px 上限。`,
+        'IMAGE_DIMENSION_TOO_LARGE',
+      )
+    }
+    if (metadata.width * metadata.height > this.imageLimits.maxImagePixels) {
+      throw new AttachmentError('图片像素数超过上限。', 'IMAGE_TOO_MANY_PIXELS')
+    }
+    try {
+      await image.raw().toBuffer()
+    } catch (cause) {
+      throw new AttachmentError('图片内容已截断或损坏，无法解码。', 'INVALID_IMAGE', { cause })
     }
   }
 
@@ -247,8 +282,11 @@ export class NekroAssetAttachmentStore extends AttachmentStore {
     return dimensions
   }
 
-  saveImage(): Promise<ImageAttachmentRef> {
-    return Promise.reject(new Error('NekroNxt images must enter through Asset Service before DSH projection.'))
+  async saveImage(input: SaveImageAttachment): Promise<ImageAttachmentRef> {
+    await this.validateImage(input)
+    // read_image creates a session reference only. Sending still requires a separate channel grant.
+    const { asset } = await this.assetService.prepare({ bytes: input.data })
+    return this.refForAsset(asset, input.name)
   }
 
   async refForAsset(

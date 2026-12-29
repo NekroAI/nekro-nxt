@@ -5,6 +5,7 @@ import { constants } from 'node:fs'
 import { copyFile, mkdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { AssetAccessRepository } from './session-image-context.js'
+import { omitOptionalPlaceholders, withPreparedToolArgs } from './tool-arg-placeholders.js'
 
 /** Where pictures and files go when the agent names no path. */
 const DEFAULT_DIRECTORY = 'attachments'
@@ -107,31 +108,34 @@ export const assetSaveToWorkspaceTool = (
   assetService: Pick<AssetService, 'blobPath'>,
   workspace: string,
 ) =>
-  defineTool({
-    name: 'asset_save_to_workspace',
-    description: [
-      '把当前频道里的图片、语音、视频或文件存进你的工作区，返回保存后的路径（相对工作区），之后可以在命令里直接处理它。',
-      `不写 path 时存到 ${DEFAULT_DIRECTORY}/，以资源编号命名；path 以 / 结尾或是已有目录时存进那个目录。`,
-      '同名文件已经存在时自动改名，不会覆盖。',
-    ].join(''),
-    parameters: {
-      assetId: { type: 'string', required: true, description: '当前频道消息里出现过的资源编号。' },
-      path: { type: 'string', description: '工作区里的保存位置，相对工作区；可以是文件名或目录。' },
-    },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          path: { type: 'string', required: true },
-          byteSize: { type: 'integer', required: true },
-          mediaType: { type: 'string', required: true },
-        },
+  withPreparedToolArgs(
+    defineTool({
+      name: 'asset_save_to_workspace',
+      description: [
+        '把当前频道里的图片、语音、视频或文件存进你的工作区，返回保存后的路径（相对工作区），之后可以在命令里直接处理它。',
+        `不写 path 时存到 ${DEFAULT_DIRECTORY}/，以资源编号命名；path 以 / 结尾或是已有目录时存进那个目录。`,
+        '同名文件已经存在时自动改名，不会覆盖。',
+      ].join(''),
+      parameters: {
+        assetId: { type: 'string', required: true, description: '当前频道消息里出现过的资源编号。' },
+        path: { type: 'string', description: '工作区里的保存位置，相对工作区；可以是文件名或目录。' },
       },
-      render: (_arguments, value) => [
-        { type: 'text', text: `已保存到工作区 ${value.path}（${value.byteSize} bytes，${value.mediaType}）。` },
-      ],
-    },
-    execute: (args) =>
-      saveAssetToWorkspace({ channelId, assetId: args.assetId, path: args.path, workspace, assets, assetService }),
-  })
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            path: { type: 'string', required: true },
+            byteSize: { type: 'integer', required: true },
+            mediaType: { type: 'string', required: true },
+          },
+        },
+        render: (_arguments, value) => [
+          { type: 'text', text: `已保存到工作区 ${value.path}（${value.byteSize} bytes，${value.mediaType}）。` },
+        ],
+      },
+      execute: (args) =>
+        saveAssetToWorkspace({ channelId, assetId: args.assetId, path: args.path, workspace, assets, assetService }),
+    }),
+    (args) => omitOptionalPlaceholders(args, { blankKeys: ['path'] }),
+  )

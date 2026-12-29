@@ -324,6 +324,67 @@ describe('NekroAssetAttachmentStore', () => {
       database.close()
     }
   })
+
+  it('validates and saves session-only images without granting any channel access', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'nxt-image-save-'))
+    roots.push(root)
+    const database = await openMigratedCoreDatabase(':memory:')
+    try {
+      const repository = new SqliteCoreRepository(database)
+      const assetService = new AssetService(repository, path.join(root, 'assets'))
+      const store = new NekroAssetAttachmentStore(new Context(), {
+        assets: repository,
+        assetService,
+        requestImageRoot: path.join(root, 'request-images'),
+      })
+      const pngBytes = new Uint8Array(
+        await sharp({ create: { width: 4, height: 3, channels: 3, background: '#3a7' } })
+          .png()
+          .toBuffer(),
+      )
+      const gifBytes = new Uint8Array(Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'))
+      const channelId = ChannelIdSchema.parse('chn_SESSIONONLY')
+
+      const pngRef = await store.saveImage({ data: pngBytes, mediaType: 'image/png', name: 'nested/sample.png' })
+      expect(pngRef).toMatchObject({ mediaType: 'image/png', width: 4, height: 3, name: 'sample.png' })
+      const decodedPng = parseNekroImageAttachmentId(pngRef.attachmentId)
+      expect(decodedPng).toMatchObject({ detail: 'auto' })
+      expect(repository.canAccessAsset(decodedPng!.assetId, channelId)).toBe(false)
+      expect((await store.readImage(pngRef)).data).toEqual(pngBytes)
+
+      const gifRef = await store.saveImage({ data: gifBytes, mediaType: 'image/gif', name: 'anim.gif' })
+      expect(gifRef).toMatchObject({ mediaType: 'image/gif', width: 1, height: 1, name: 'anim.gif' })
+      const decodedGif = parseNekroImageAttachmentId(gifRef.attachmentId)
+      expect(repository.canAccessAsset(decodedGif!.assetId, channelId)).toBe(false)
+
+      await expect(store.saveImage({ data: new Uint8Array(), mediaType: 'image/png' })).rejects.toMatchObject({
+        name: 'AttachmentError',
+        code: 'INVALID_IMAGE',
+      })
+      await expect(
+        store.saveImage({ data: new TextEncoder().encode('not-a-png'), mediaType: 'image/png' }),
+      ).rejects.toMatchObject({
+        name: 'AttachmentError',
+        code: 'INVALID_IMAGE',
+      })
+      await expect(store.saveImage({ data: pngBytes.subarray(0, 24), mediaType: 'image/png' })).rejects.toMatchObject({
+        name: 'AttachmentError',
+        code: 'INVALID_IMAGE',
+      })
+      await expect(store.saveImage({ data: pngBytes, mediaType: 'image/jpeg' })).rejects.toMatchObject({
+        name: 'AttachmentError',
+        code: 'IMAGE_TYPE_MISMATCH',
+      })
+      const unsupported: Parameters<typeof store.saveImage>[0] = { data: pngBytes, mediaType: 'image/png' }
+      Reflect.set(unsupported, 'mediaType', 'image/svg+xml')
+      await expect(store.saveImage(unsupported)).rejects.toMatchObject({
+        name: 'AttachmentError',
+        code: 'UNSUPPORTED_IMAGE_TYPE',
+      })
+    } finally {
+      database.close()
+    }
+  })
 })
 
 describe('request images', () => {

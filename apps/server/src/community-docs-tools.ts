@@ -1,4 +1,5 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { omitOptionalPlaceholders, withPreparedToolArgs } from './tool-arg-placeholders.js'
 import { parseJsonValue, type JsonValue } from '@nekro-nxt/contracts'
 import { z } from 'zod'
 import { CommunityError, type CommunityService } from './community.js'
@@ -129,46 +130,52 @@ export const communityDocsTools = (port: () => CommunityDocsPort | undefined) =>
     return found
   }
   return [
-    defineTool({
-      name: DOCS_SEARCH_TOOL,
-      description: `在 NekroNXT 官方使用文档里搜索。有人问 NekroNXT 怎么用、某个设置在哪、遇到报错或故障时先查这里。每条结果有页面编号 id、标题、小节和它的 anchor、链接 url 和一段摘录；要看全文用 ${DOCS_READ_TOOL}。`,
-      parameters: {
-        query: {
-          type: 'string',
-          required: true,
-          description: '要查的问题，用对方的说法或界面上的字，比如「群里没反应」「添加平台账号」。',
+    withPreparedToolArgs(
+      defineTool({
+        name: DOCS_SEARCH_TOOL,
+        description: `在 NekroNXT 官方使用文档里搜索。有人问 NekroNXT 怎么用、某个设置在哪、遇到报错或故障时先查这里。每条结果有页面编号 id、标题、小节和它的 anchor、链接 url 和一段摘录；要看全文用 ${DOCS_READ_TOOL}。`,
+        parameters: {
+          query: {
+            type: 'string',
+            required: true,
+            description: '要查的问题，用对方的说法或界面上的字，比如「群里没反应」「添加平台账号」。',
+          },
+          limit: { type: 'integer', description: '最多几条，默认 5，最多 10。' },
         },
-        limit: { type: 'number', description: '最多几条，默认 5，最多 10。' },
-      },
-      output: { schema: { type: 'json' }, render: renderJson },
-      execute(args) {
-        const input = z
-          .object({ query: z.string().trim().min(1).max(200), limit: z.number().int().min(1).max(10).optional() })
-          .parse(args)
-        return requirePort().search(input.query, input.limit ?? 5)
-      },
-    }),
-    defineTool({
-      name: DOCS_READ_TOOL,
-      description: `读一页 NekroNXT 使用文档，或其中一个小节。id 和 anchor 来自 ${DOCS_SEARCH_TOOL} 的结果。返回的 ui 是这页功能在界面上的位置。正文里的组件（截图导览、图解、链路动画、聊天回放、排查向导）已经换成文字，写清了图上的全部内容；images 列出这部分的图，ref 是编号，shows 是图上画了什么，要发给对方用 ${DOCS_MEDIA_TOOL}。排查向导是一棵问答树，带对方排查时不用发图，在聊天里一次问一个问题，按回答往下走。`,
-      parameters: {
-        id: { type: 'string', required: true, description: '页面编号，形如 troubleshooting/models。' },
-        anchor: { type: 'string', description: '只读这个小节；不写读整页。' },
-      },
-      output: { schema: { type: 'json' }, render: renderJson },
-      execute(args) {
-        const input = z
-          .object({
-            id: z
-              .string()
-              .trim()
-              .regex(/^[a-z0-9-]+\/[a-z0-9-]+$/u, '页面编号形如 troubleshooting/models'),
-            anchor: z.string().trim().min(1).max(200).optional(),
-          })
-          .parse(args)
-        return requirePort().read(input.id, input.anchor)
-      },
-    }),
+        output: { schema: { type: 'json' }, render: renderJson },
+        execute(args) {
+          const input = z
+            .object({ query: z.string().trim().min(1).max(200), limit: z.number().int().min(1).max(10).optional() })
+            .parse(args)
+          return requirePort().search(input.query, input.limit ?? 5)
+        },
+      }),
+      (args) => omitOptionalPlaceholders(args, { nullOnlyKeys: ['limit'] }),
+    ),
+    withPreparedToolArgs(
+      defineTool({
+        name: DOCS_READ_TOOL,
+        description: `读一页 NekroNXT 使用文档，或其中一个小节。id 和 anchor 来自 ${DOCS_SEARCH_TOOL} 的结果。返回的 ui 是这页功能在界面上的位置。正文里的组件（截图导览、图解、链路动画、聊天回放、排查向导）已经换成文字，写清了图上的全部内容；images 列出这部分的图，ref 是编号，shows 是图上画了什么，要发给对方用 ${DOCS_MEDIA_TOOL}。排查向导是一棵问答树，带对方排查时不用发图，在聊天里一次问一个问题，按回答往下走。`,
+        parameters: {
+          id: { type: 'string', required: true, description: '页面编号，形如 troubleshooting/models。' },
+          anchor: { type: 'string', description: '只读这个小节；不写读整页。' },
+        },
+        output: { schema: { type: 'json' }, render: renderJson },
+        execute(args) {
+          const input = z
+            .object({
+              id: z
+                .string()
+                .trim()
+                .regex(/^[a-z0-9-]+\/[a-z0-9-]+$/u, '页面编号形如 troubleshooting/models'),
+              anchor: z.string().trim().min(1).max(200).optional(),
+            })
+            .parse(args)
+          return requirePort().read(input.id, input.anchor)
+        },
+      }),
+      (args) => omitOptionalPlaceholders(args, { blankKeys: ['anchor'] }),
+    ),
   ]
 }
 

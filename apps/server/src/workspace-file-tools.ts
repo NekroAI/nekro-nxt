@@ -22,6 +22,7 @@ import { createReadStream, createWriteStream, existsSync, mkdirSync, realpathSyn
 import { cp, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { omitOptionalPlaceholders, withPreparedToolArgs } from './tool-arg-placeholders.js'
 
 /**
  * File management tools for agents that read and write their workspace but cannot run commands (工作区读写): move,
@@ -382,7 +383,7 @@ export const unzipEntry = async (scope: FileToolScope, from: string, to: string 
     await handle.close()
   }
   if (!ZIP_SIGNATURES.some((signature) => head.equals(signature))) throw new Error(`${from} 不是有效的 zip 文件。`)
-  const destination = to ?? path.join(path.dirname(from), path.basename(from, path.extname(from)))
+  const destination = to?.trim() ? to : path.join(path.dirname(from), path.basename(from, path.extname(from)))
   const { target } = await newEntry(scope, destination)
   const staging = path.join(path.dirname(target), `.unzip-${randomBytes(4).toString('hex')}`)
   await mkdir(staging, { recursive: true })
@@ -518,21 +519,24 @@ export const mountWorkspaceFileTools = (ctx: Context, scope: FileToolScope): voi
     }),
   )
   ctx.tools.register(
-    defineTool({
-      name: 'delete',
-      description: `删除文件或目录。删掉的内容先放进工作区的 ${TRASH_DIRECTORY}/，${TRASH_DAYS} 天后自动清理，误删时可以用 move 移回原处；删除 ${TRASH_DIRECTORY}/ 里的内容则是彻底删除。${relativeNote}`,
-      parameters: {
-        path: pathParameter('要删除的文件或目录。'),
-        recursive: { type: 'boolean', description: '删除目录及其中全部内容时设为 true。' },
-      },
-      output: textOutput,
-      execute: async (args) => {
-        const deleted = await deleteEntry(scope, args.path, args.recursive === true)
-        return text(
-          deleted.permanent ? `已彻底删除 ${deleted.path}。` : `已删除 ${deleted.path}，暂存在 ${deleted.trashed}。`,
-        )
-      },
-    }),
+    withPreparedToolArgs(
+      defineTool({
+        name: 'delete',
+        description: `删除文件或目录。删掉的内容先放进工作区的 ${TRASH_DIRECTORY}/，${TRASH_DAYS} 天后自动清理，误删时可以用 move 移回原处；删除 ${TRASH_DIRECTORY}/ 里的内容则是彻底删除。${relativeNote}`,
+        parameters: {
+          path: pathParameter('要删除的文件或目录。'),
+          recursive: { type: 'boolean', description: '删除目录及其中全部内容时设为 true。' },
+        },
+        output: textOutput,
+        execute: async (args) => {
+          const deleted = await deleteEntry(scope, args.path, args.recursive === true)
+          return text(
+            deleted.permanent ? `已彻底删除 ${deleted.path}。` : `已删除 ${deleted.path}，暂存在 ${deleted.trashed}。`,
+          )
+        },
+      }),
+      (args) => omitOptionalPlaceholders(args, { nullOnlyKeys: ['recursive'] }),
+    ),
   )
   ctx.tools.register(
     defineTool({
@@ -579,64 +583,70 @@ export const mountWorkspaceFileTools = (ctx: Context, scope: FileToolScope): voi
     }),
   )
   ctx.tools.register(
-    defineTool({
-      name: 'unzip',
-      description: `解压 zip 到一个新目录（目录不能已经存在）。解压后最多 ${FILE_TOOL_MAX_ENTRIES} 个文件、${FILE_TOOL_MAX_BYTES / 1024 / 1024} MB；会写到目录以外的条目会让解压停止。${relativeNote}`,
-      parameters: {
-        from: pathParameter('zip 文件。'),
-        to: { type: 'string', description: '解压到的新目录；不写时用压缩包同名目录。' },
-      },
-      output: textOutput,
-      execute: async (args) => {
-        const unzipped = await unzipEntry(scope, args.from, args.to)
-        return text(`已解压 ${unzipped.files} 项到 ${unzipped.to}。`)
-      },
-    }),
+    withPreparedToolArgs(
+      defineTool({
+        name: 'unzip',
+        description: `解压 zip 到一个新目录（目录不能已经存在）。解压后最多 ${FILE_TOOL_MAX_ENTRIES} 个文件、${FILE_TOOL_MAX_BYTES / 1024 / 1024} MB；会写到目录以外的条目会让解压停止。${relativeNote}`,
+        parameters: {
+          from: pathParameter('zip 文件。'),
+          to: { type: 'string', description: '解压到的新目录；不写时用压缩包同名目录。' },
+        },
+        output: textOutput,
+        execute: async (args) => {
+          const unzipped = await unzipEntry(scope, args.from, args.to)
+          return text(`已解压 ${unzipped.files} 项到 ${unzipped.to}。`)
+        },
+      }),
+      (args) => omitOptionalPlaceholders(args, { blankKeys: ['to'] }),
+    ),
   )
-  const glob = defineTool({
-    name: 'glob',
-    description: `按文件名模式查找文件（不含目录），按修改时间排序，最多返回 ${GLOB_MAX_RESULTS} 个；不列出 ${TRASH_DIRECTORY}/ 和版本库目录。`,
-    parameters: {
-      pattern: {
-        type: 'string',
-        required: true,
-        description: '匹配模式，例如 "**/*.md"、"docs/*.txt"；不含 / 的模式在任意层级匹配文件名。',
+  const glob = withPreparedToolArgs(
+    defineTool({
+      name: 'glob',
+      description: `按文件名模式查找文件（不含目录），按修改时间排序，最多返回 ${GLOB_MAX_RESULTS} 个；不列出 ${TRASH_DIRECTORY}/ 和版本库目录。`,
+      parameters: {
+        pattern: {
+          type: 'string',
+          required: true,
+          description: '匹配模式，例如 "**/*.md"、"docs/*.txt"；不含 / 的模式在任意层级匹配文件名。',
+        },
+        path: { type: 'string', description: '在哪个目录里找；不写时是整个工作区。' },
       },
-      path: { type: 'string', description: '在哪个目录里找；不写时是整个工作区。' },
-    },
-    timeoutMs: SEARCH_TIMEOUT_MS,
-    output: textOutput,
-    execute: async (args, exec) => {
-      const input = parseGlobArgs(args)
-      const argv = [
-        ...buildGlobCommand({ pattern: input.pattern }),
-        `--glob=!**/${TRASH_DIRECTORY}`,
-        `--glob=!**/${TRASH_DIRECTORY}/**`,
-        ...(input.path === undefined ? [] : ['--', input.path]),
-      ]
-      const run = await runRipgrep(
-        ctx,
-        exec,
-        'glob',
-        argv,
-        RAW_OUTPUT_MAX_BYTES,
-        SEARCH_GRACE_MS,
-        SEARCH_STDERR_MAX_BYTES,
-      )
-      if (run.noMatches) return text('没有找到匹配的文件。')
-      const paths = run.stdout
-        .split('\n')
-        .filter((line) => line !== '')
-        .map((line) => toWorkdirRelative(line, run.workdir).split(path.sep).join('/'))
-      const listed = paths.slice(0, GLOB_MAX_RESULTS).join('\n')
-      return text(
-        paths.length > GLOB_MAX_RESULTS
-          ? `${listed}\n…共 ${paths.length} 个，只列出最近修改的 ${GLOB_MAX_RESULTS} 个；可以缩小范围再找。`
-          : listed,
-      )
-    },
-    presentCall: presentGlobCall,
-  })
+      timeoutMs: SEARCH_TIMEOUT_MS,
+      output: textOutput,
+      execute: async (args, exec) => {
+        const input = parseGlobArgs(args)
+        const argv = [
+          ...buildGlobCommand({ pattern: input.pattern }),
+          `--glob=!**/${TRASH_DIRECTORY}`,
+          `--glob=!**/${TRASH_DIRECTORY}/**`,
+          ...(input.path === undefined ? [] : ['--', input.path]),
+        ]
+        const run = await runRipgrep(
+          ctx,
+          exec,
+          'glob',
+          argv,
+          RAW_OUTPUT_MAX_BYTES,
+          SEARCH_GRACE_MS,
+          SEARCH_STDERR_MAX_BYTES,
+        )
+        if (run.noMatches) return text('没有找到匹配的文件。')
+        const paths = run.stdout
+          .split('\n')
+          .filter((line) => line !== '')
+          .map((line) => toWorkdirRelative(line, run.workdir).split(path.sep).join('/'))
+        const listed = paths.slice(0, GLOB_MAX_RESULTS).join('\n')
+        return text(
+          paths.length > GLOB_MAX_RESULTS
+            ? `${listed}\n…共 ${paths.length} 个，只列出最近修改的 ${GLOB_MAX_RESULTS} 个；可以缩小范围再找。`
+            : listed,
+        )
+      },
+      presentCall: presentGlobCall,
+    }),
+    (args) => omitOptionalPlaceholders(args, { blankKeys: ['path'] }),
+  )
   ctx.tools.register(glob)
   applyGrepTool(ctx, {
     maxMatches: GREP_MAX_MATCHES,

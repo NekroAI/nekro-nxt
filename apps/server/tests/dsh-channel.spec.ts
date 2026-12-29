@@ -36,7 +36,7 @@ import {
 } from '@nekro-nxt/extension-runtime'
 import { NEKRO_NXT_EXTENSION_AUTHORING_REFERENCE } from '@nekro-nxt/extension-sdk'
 import { admissions, openMigratedCoreDatabase, SqliteCoreRepository } from '@nekro-nxt/storage-sqlite'
-import { access, mkdtemp, rm, stat } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -571,25 +571,55 @@ class ImageInspectionProbeModel extends ScriptedCommunicationModel {
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     await Promise.resolve()
     this.calls.push(options)
-    const hasInspectionResult = options.messages.some(
-      (message) =>
-        message.role === 'tool' &&
-        message.content.some((block) => block.type === 'text' && block.text.includes('批量图片问题')),
-    )
-    if (!hasInspectionResult) {
-      const callId = ToolCallId('scripted-image-inspection')
-      const toolCall = {
-        type: 'tool-call' as const,
-        id: callId,
+    const lastToolText =
+      options.messages
+        .filter((message) => message.role === 'tool')
+        .at(-1)
+        ?.content.filter((block) => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n') ?? ''
+    const createdGifId = /ast_[0-9A-Za-z]+/u.exec(lastToolText)?.[0]
+    const call = [
+      {
         name: 'asset_inspect_images',
-        arguments: JSON.stringify({
+        args: {
           images: [
             { assetId: this.assetIds[0], focus: '确认是否已驻留' },
             { assetId: this.assetIds[1], focus: '读取新图片' },
           ],
           question: '比较两张图片',
           detail: 'high',
-        }),
+        },
+      },
+      { name: 'read_image', args: { file_path: 'preview.png' } },
+      {
+        name: 'asset_inspect_images',
+        args: {
+          images: [
+            { path: 'workspace-preview.png', assetId: '', focus: '检查工作区图' },
+            { assetId: this.assetIds[1], path: null, focus: '' },
+          ],
+          question: '检查预览',
+          detail: 'high',
+        },
+      },
+      { name: 'asset_create', args: { path: 'sample.gif', encoding: 'utf8', content: '' } },
+      ...(createdGifId === undefined
+        ? []
+        : [
+            {
+              name: 'send_channel_message',
+              args: { target: { type: 'current' }, parts: [{ type: 'image', assetId: createdGifId, text: '' }] },
+            },
+          ]),
+    ][this.calls.length - 1]
+    if (call) {
+      const callId = ToolCallId(`scripted-image-inspection-${this.calls.length}`)
+      const toolCall = {
+        type: 'tool-call' as const,
+        id: callId,
+        name: call.name,
+        arguments: JSON.stringify(call.args),
       }
       yield { type: 'block-start', index: 0, blockType: 'tool-call' }
       yield {
@@ -606,6 +636,46 @@ class ImageInspectionProbeModel extends ScriptedCommunicationModel {
     yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'text-delta', index: 0, text: '图片检查完成。' }
     yield { type: 'block-end', index: 0, block: { type: 'text', text: '图片检查完成。' } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
+class ScriptedToolSequenceModel extends ScriptedCommunicationModel {
+  constructor(
+    private readonly steps: readonly { readonly name: string; readonly args: Record<string, unknown> }[],
+    supportsImage = true,
+  ) {
+    super(supportsImage)
+  }
+
+  override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    await Promise.resolve()
+    this.calls.push(options)
+    const step = this.steps[this.calls.length - 1]
+    if (step) {
+      const callId = ToolCallId(`scripted-sequence-${this.calls.length}`)
+      const toolCall = {
+        type: 'tool-call' as const,
+        id: callId,
+        name: step.name,
+        arguments: JSON.stringify(step.args),
+      }
+      yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+      yield {
+        type: 'tool-call-delta',
+        index: 0,
+        id: callId,
+        name: toolCall.name,
+        argumentsDelta: toolCall.arguments,
+      }
+      yield { type: 'block-end', index: 0, block: toolCall }
+      yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      return
+    }
+    const text = '序列执行结束。'
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'text-delta', index: 0, text }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text } }
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
 }
@@ -2659,6 +2729,7 @@ describe('DSH Host and internal Channel vertical slice', () => {
     const core = new CoreService(repository, { now: () => 2000, nextUlid: () => `I${++coreId}` })
     const agent = core.createAgent({
       displayName: '识图智能体',
+      capabilities: { fileTools: true },
       persona: '',
       model: { provider: 'vision-provider', model: 'vision-model' },
       imagePolicy: {
@@ -2705,12 +2776,30 @@ describe('DSH Host and internal Channel vertical slice', () => {
     })
     core.createBinding({ channelId: channel.id, agentId: agent.definition.id, triggerPolicy: 'always' })
 
+    const root = path.join(directory, 'workspaces')
+    const workspace = path.join(root, agent.definition.id)
+    await mkdir(workspace, { recursive: true })
+    const previewPng = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#3a8' } })
+      .png()
+      .toBuffer()
+    const workspacePreviewPng = await sharp({ create: { width: 5, height: 3, channels: 3, background: '#c54' } })
+      .png()
+      .toBuffer()
+    const sampleGif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64')
+    await writeFile(path.join(workspace, 'preview.png'), previewPng)
+    await writeFile(path.join(workspace, 'workspace-preview.png'), workspacePreviewPng)
+    await writeFile(path.join(workspace, 'sample.gif'), sampleGif)
     const model = new ImageInspectionProbeModel([imageAsset.asset.id, secondImageAsset.asset.id])
     const runtimeRef: { current?: ChannelRuntime } = {}
     const web = createFakeLocalChannelConnection(connection.id, (event) =>
       runtimeRef.current!.acceptChannelInbound(event),
     )
+    const deliveredParts: unknown[] = []
+    web.subscribe(({ request }) => {
+      deliveredParts.push(...request.parts)
+    })
     const host = await DshHostRuntime.create({
+      developmentWorkspaceRoot: root,
       sessionDatabasePath: path.join(directory, 'sessions.sqlite'),
       communication: { sendMessage: (input) => runtimeRef.current!.sendMessage(input) },
       history: repository,
@@ -2753,6 +2842,7 @@ describe('DSH Host and internal Channel vertical slice', () => {
       expect(image).toBeGreaterThan(before)
       expect(after).toBeGreaterThan(image)
       expect(model.calls[0]?.tools?.map(({ name }) => name)).toContain('asset_inspect_images')
+      expect(model.calls[0]?.tools?.map(({ name }) => name)).toContain('read_image')
       expect(model.calls[0]?.tools?.map(({ name }) => name)).not.toContain('asset_view_image')
       const inspectionResult = model.calls[1]?.messages.find((message) => message.role === 'tool')
       expect(inspectionResult?.role).toBe('tool')
@@ -2765,12 +2855,283 @@ describe('DSH Host and internal Channel vertical slice', () => {
           'detail-upgraded',
         )
       }
+      const resultAt = (index: number) =>
+        model.calls[index]?.messages.filter((message) => message.role === 'tool').at(-1)?.content
+      const readImageBlocks = resultAt(2)
+      expect(readImageBlocks).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'image' })]))
+      const previewBlocks = resultAt(3)
+      expect(previewBlocks).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'image' })]))
+      const previewText = previewBlocks
+        ?.filter((block) => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n')
+      expect(previewText).toContain('检查工作区图')
+      expect(previewText).toContain('状态：injected')
+      expect(previewText).toContain('状态：resident')
+      const createdGifText = JSON.stringify(resultAt(4))
+      expect(createdGifText).toContain('image/gif')
+      expect(createdGifText).toContain('sample.gif')
+      const createdGifId = AssetIdSchema.parse(/ast_[0-9A-Za-z]+/u.exec(createdGifText)?.[0])
+      expect(deliveredParts).toEqual([{ type: 'image', assetId: createdGifId }])
+      expect(repository.canAccessAsset(createdGifId, channel.id)).toBe(true)
+
+      // Previewed workspace images (both read_image and asset_inspect_images path) receive no channel grant.
+      const readImageAttachment = readImageBlocks?.find((block) => block.type === 'image')
+      const previewAttachment = previewBlocks?.find((block) => block.type === 'image')
+      const readImageAssetId = AssetIdSchema.parse(
+        readImageAttachment?.type === 'image'
+          ? /nxt-asset:(ast_[0-9A-Za-z]+):/u.exec(String(readImageAttachment.attachment.attachmentId))?.[1]
+          : undefined,
+      )
+      const previewAssetId = AssetIdSchema.parse(
+        previewAttachment?.type === 'image'
+          ? /nxt-asset:(ast_[0-9A-Za-z]+):/u.exec(String(previewAttachment.attachment.attachmentId))?.[1]
+          : undefined,
+      )
+      expect(repository.canAccessAsset(readImageAssetId, channel.id)).toBe(false)
+      expect(repository.canAccessAsset(previewAssetId, channel.id)).toBe(false)
+
       await expect(host.getAgentImageDiagnostics(agent.revision)).resolves.toMatchObject({
         route: { mode: 'direct', provider: 'vision-provider', model: 'vision-model' },
-        residentImages: 2,
+        residentImages: 4,
         duplicateImagesSkipped: 1,
         lastInspection: { mode: 'direct', imageCount: 2, cacheHit: false },
       })
+    } finally {
+      await web.stop()
+      await host.dispose()
+      database.close()
+    }
+  })
+
+  it('enforces boundaries for read_image, batch preview placeholders, and GIF asset creation in live DSH sessions', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'nekro-nxt-dsh-p0-boundaries-'))
+    temporaryDirectories.push(directory)
+    const database = await openMigratedCoreDatabase(path.join(directory, 'core.sqlite'))
+    const repository = new SqliteCoreRepository(database)
+    let coreId = 0
+    let runtimeId = 0
+    const core = new CoreService(repository, { now: () => 2200, nextUlid: () => `P0${++coreId}` })
+    const workspaceAgent = core.createAgent({
+      displayName: '工作区图片智能体',
+      capabilities: { fileTools: true },
+      persona: '',
+      model: { provider: 'workspace-vision', model: 'vision-model' },
+    })
+    const plainAgent = core.createAgent({
+      displayName: '无工作区智能体',
+      persona: '',
+      model: { provider: 'plain-vision', model: 'vision-model' },
+    })
+    const connection = core.createConnection({ adapterKey: 'fixture-alpha', config: {} })
+    const workspaceChannel = core.createChannel({
+      connectionId: connection.id,
+      platformChannelId: 'p0-workspace',
+      kind: 'internal',
+    })
+    const plainChannel = core.createChannel({
+      connectionId: connection.id,
+      platformChannelId: 'p0-plain',
+      kind: 'internal',
+    })
+    const assetService = new AssetService(repository, path.join(directory, 'assets'))
+    const channelPng = await assetService.prepare({
+      bytes: new Uint8Array(
+        await sharp({ create: { width: 3, height: 3, channels: 3, background: '#26a' } })
+          .png()
+          .toBuffer(),
+      ),
+      declaredMediaType: 'image/png',
+    })
+    repository.grantAssetAccess({
+      assetId: channelPng.asset.id,
+      channelId: workspaceChannel.id,
+      source: 'agent-tool',
+      grantedAt: 2200,
+    })
+    core.createBinding({
+      channelId: workspaceChannel.id,
+      agentId: workspaceAgent.definition.id,
+      triggerPolicy: 'always',
+    })
+    core.createBinding({
+      channelId: plainChannel.id,
+      agentId: plainAgent.definition.id,
+      triggerPolicy: 'always',
+    })
+
+    const root = path.join(directory, 'workspaces')
+    const workspace = path.join(root, workspaceAgent.definition.id)
+    const outside = path.join(directory, 'outside')
+    await mkdir(workspace, { recursive: true })
+    await mkdir(outside, { recursive: true })
+    const validPng = await sharp({ create: { width: 6, height: 4, channels: 3, background: '#8a3' } })
+      .png()
+      .toBuffer()
+    const anotherPng = await sharp({ create: { width: 5, height: 5, channels: 3, background: '#a47' } })
+      .png()
+      .toBuffer()
+    const sampleGif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64')
+    await writeFile(path.join(workspace, 'no-extension-png'), validPng)
+    await writeFile(path.join(workspace, 'wrong-ext.jpg'), validPng)
+    await writeFile(path.join(workspace, 'broken.png'), validPng.subarray(0, 20))
+    await writeFile(path.join(workspace, 'notes.txt'), 'plain text fixture')
+    await writeFile(path.join(workspace, 'preview.png'), anotherPng)
+    await writeFile(path.join(workspace, 'sample.gif'), sampleGif)
+    await writeFile(path.join(outside, 'secret.png'), validPng)
+    await symlink(path.join(outside, 'secret.png'), path.join(workspace, 'escape.png'))
+
+    const workspaceModel = new ScriptedToolSequenceModel([
+      { name: 'read_image', args: { file_path: 'no-extension-png' } },
+      { name: 'read_image', args: { file_path: 'wrong-ext.jpg' } },
+      { name: 'read_image', args: { file_path: 'broken.png' } },
+      { name: 'read_image', args: { file_path: '../outside/secret.png' } },
+      { name: 'read_image', args: { file_path: 'escape.png' } },
+      {
+        name: 'asset_inspect_images',
+        args: { images: [{ path: 'preview.png', assetId: channelPng.asset.id }] },
+      },
+      {
+        name: 'asset_inspect_images',
+        args: { images: [{ path: 'notes.txt', assetId: '' }] },
+      },
+      {
+        name: 'asset_inspect_images',
+        args: { images: [{ path: 'escape.png', assetId: '' }] },
+      },
+      {
+        name: 'asset_inspect_images',
+        args: {
+          images: [{ path: 'preview.png', assetId: '', focus: '确认尺寸' }],
+          question: '',
+          detail: '',
+        },
+      },
+      { name: 'asset_create', args: { path: 'sample.gif', content: '', encoding: '' } },
+      { name: 'asset_create', args: { path: 'sample.gif', content: '非空冲突', encoding: 'utf8' } },
+    ])
+    const plainModel = new ScriptedToolSequenceModel([
+      { name: 'asset_inspect_images', args: { images: [{ path: 'preview.png', assetId: '' }] } },
+      { name: 'asset_create', args: { path: 'sample.gif', content: '', encoding: '' } },
+    ])
+
+    const runtimeRef: { current?: ChannelRuntime } = {}
+    const web = createFakeLocalChannelConnection(connection.id, (event) =>
+      runtimeRef.current!.acceptChannelInbound(event),
+    )
+    const host = await DshHostRuntime.create({
+      developmentWorkspaceRoot: root,
+      sessionDatabasePath: path.join(directory, 'sessions.sqlite'),
+      communication: { sendMessage: (input) => runtimeRef.current!.sendMessage(input) },
+      history: repository,
+      assets: repository,
+      assetService,
+      resolveAgentRevision: (revisionId) => repository.getAgentRevision(revisionId),
+      configureLlm: (context) => {
+        context.llm.registerAdapter(['workspace-vision'], workspaceModel)
+        context.llm.registerAdapter(['plain-vision'], plainModel)
+      },
+    })
+    const runtime = new ChannelRuntime(core, repository, repository, host, {
+      now: () => 2201,
+      nextUlid: () => `P0R${++runtimeId}`,
+      resolveAdapter: () => web,
+    })
+    runtimeRef.current = runtime
+    try {
+      await web.start()
+      await web.postMessage({
+        channelId: workspaceChannel.id,
+        clientEventId: 'p0-workspace-turn',
+        parts: [{ type: 'text', text: '测试工作区图片边界' }],
+      })
+      const workspaceEpisode = repository.getActiveEpisode(workspaceChannel.id, workspaceAgent.definition.id)!
+      await host.whenIdle(workspaceEpisode.dshSessionId!)
+
+      const workspaceResults = host
+        .sessionEvents(workspaceEpisode.dshSessionId!)
+        .filter((event) => event.type === 'tool/result' && event.data.message.role === 'tool')
+        .map((event) => (event.type === 'tool/result' ? event.data.message : undefined))
+      expect(workspaceResults).toHaveLength(11)
+      const textOf = (index: number) =>
+        workspaceResults[index]?.content
+          .filter((block) => block.type === 'text')
+          .map((block) => block.text)
+          .join('\n') ?? ''
+
+      // 0: extension-less PNG succeeds and produces a session-only image without channel grant.
+      expect(workspaceResults[0]?.isError).toBe(false)
+      const extlessBlock = workspaceResults[0]?.content.find((block) => block.type === 'image')
+      expect(extlessBlock?.type).toBe('image')
+      const extlessAssetId = AssetIdSchema.parse(
+        extlessBlock?.type === 'image'
+          ? /nxt-asset:(ast_[0-9A-Za-z]+):/u.exec(String(extlessBlock.attachment.attachmentId))?.[1]
+          : undefined,
+      )
+      expect(repository.canAccessAsset(extlessAssetId, workspaceChannel.id)).toBe(false)
+
+      // 1-4: read_image rejects mismatched extension, truncated image, outside path, and symlink escape.
+      expect(workspaceResults[1]?.isError).toBe(true)
+      expect(textOf(1)).toContain('different image format')
+      expect(workspaceResults[2]?.isError).toBe(true)
+      expect(workspaceResults[3]?.isError).toBe(true)
+      expect(textOf(3)).toContain('outside the workspace')
+      expect(workspaceResults[4]?.isError).toBe(true)
+      expect(textOf(4)).toContain('outside the workspace')
+
+      // 5-8: asset_inspect_images rejects both-non-empty, non-image file (naming path), symlink escape; accepts empty placeholders.
+      expect(workspaceResults[5]?.isError).toBe(true)
+      expect(textOf(5)).toContain('不能同时填写 assetId 和 path')
+      expect(workspaceResults[6]?.isError).toBe(true)
+      expect(textOf(6)).toContain('notes.txt')
+      expect(textOf(6)).not.toContain('undefined')
+      expect(workspaceResults[7]?.isError).toBe(true)
+      expect(textOf(7)).toContain('工作区')
+      expect(workspaceResults[8]?.isError).toBe(false)
+      expect(workspaceResults[8]?.content).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'image' })]))
+      expect(textOf(8)).toContain('确认尺寸')
+
+      const inspectionAudits = host
+        .sessionEvents(workspaceEpisode.dshSessionId!)
+        .filter((event) => event.type === 'nekro-nxt/image-inspection')
+        .map((event) => (event.type === 'nekro-nxt/image-inspection' ? (event.data.errorCode ?? 'ok') : null))
+      expect(inspectionAudits).toEqual(['asset-not-image', 'asset-forbidden', 'ok'])
+
+      // 9-10: asset_create accepts path + empty content + empty encoding, rejects non-empty conflict.
+      expect(workspaceResults[9]?.isError).toBe(false)
+      expect(textOf(9)).toContain('image/gif')
+      expect(workspaceResults[10]?.isError).toBe(true)
+      expect(textOf(10)).toContain('只传 path')
+
+      // Agent without fileTools must not see read_image and cannot use workspace paths on asset tools.
+      await web.postMessage({
+        channelId: plainChannel.id,
+        clientEventId: 'p0-plain-turn',
+        parts: [{ type: 'text', text: '测试无工作区权限边界' }],
+      })
+      const plainEpisode = repository.getActiveEpisode(plainChannel.id, plainAgent.definition.id)!
+      await host.whenIdle(plainEpisode.dshSessionId!)
+
+      expect(plainModel.calls[0]?.tools?.map(({ name }) => name)).not.toContain('read_image')
+      const plainResults = host
+        .sessionEvents(plainEpisode.dshSessionId!)
+        .filter((event) => event.type === 'tool/result' && event.data.message.role === 'tool')
+        .map((event) => (event.type === 'tool/result' ? event.data.message : undefined))
+      expect(plainResults).toHaveLength(2)
+      expect(plainResults[0]?.isError).toBe(true)
+      expect(
+        plainResults[0]?.content
+          .filter((block) => block.type === 'text')
+          .map((block) => block.text)
+          .join('\n'),
+      ).toContain('没有工作区')
+      expect(plainResults[1]?.isError).toBe(true)
+      expect(
+        plainResults[1]?.content
+          .filter((block) => block.type === 'text')
+          .map((block) => block.text)
+          .join('\n'),
+      ).toContain('没有工作区')
     } finally {
       await web.stop()
       await host.dispose()

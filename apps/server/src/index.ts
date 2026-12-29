@@ -339,6 +339,7 @@ import {
   collectVisibleImageDigests,
   collectVisibleImageResidency,
   DirectImageInspectionValueSchema,
+  DshImageMediaTypeSchema,
   type EffectiveImageDetail,
   effectiveImageDetail,
   historyEntryLine,
@@ -359,6 +360,13 @@ import { CompactionThresholdOverrides, effectiveCompactionThreshold } from './co
 import { SessionRegistry } from './session-registry.js'
 import { SessionRuntimeProjection } from './session-runtime-projection.js'
 import { mergeTokenUsage } from './token-usage.js'
+import {
+  isBlankPlaceholder,
+  omitOptionalPlaceholders,
+  prepareExtensionCodeArg,
+  prepareExtensionPluginArg,
+  withPreparedToolArgs,
+} from './tool-arg-placeholders.js'
 export {
   type DynamicApprovalRequestEvent,
   type DynamicAuthoringPackageDefinitionInput,
@@ -1376,15 +1384,30 @@ const nekroNxtExtensionDefineTool = (
     },
   })
   const topLevel = [...Object.keys(DynamicAuthoringFacadeInputSchema.shape), 'testConfig']
-  return {
-    ...tool,
-    // Runs before the declared schema, whose report would list the symptoms (missing and unknown keys) instead.
-    execute: (args, exec) => {
-      const misplaced = misplacedDefineParameters(args, topLevel)
-      if (misplaced.length > 0) throw new ToolArgsError(misplaced)
-      return tool.execute(args, exec)
-    },
-  } satisfies typeof tool
+  return withPreparedToolArgs(tool, (args) => {
+    const misplaced = misplacedDefineParameters(args, topLevel)
+    if (misplaced.length > 0) throw new ToolArgsError(misplaced)
+    if (typeof args !== 'object' || args === null || Array.isArray(args)) return args
+    const cleaned = omitOptionalPlaceholders(args, {
+      blankKeys: ['iconPath', 'clientCssPath', 'codeFormat'],
+      nullOnlyKeys: [
+        'resources',
+        'pages',
+        'commands',
+        'dataVersion',
+        'permissions',
+        'config',
+        'testConfig',
+        'verification',
+      ],
+    })
+    if (typeof cleaned !== 'object' || cleaned === null || Array.isArray(cleaned)) return cleaned
+    return {
+      ...cleaned,
+      ...('plugin' in cleaned ? { plugin: prepareExtensionPluginArg(cleaned.plugin) } : {}),
+      ...('code' in cleaned ? { code: prepareExtensionCodeArg(cleaned.code) } : {}),
+    }
+  })
 }
 
 const ROOT_CHANNEL_MESSAGE_POLICY_HEAD = `你在一个真实的聊天频道里。大家只能看到你用 send_channel_message 发出去的消息；你的思考、工具调用，还有直接写出来的文字，他们都看不到。没用 send_channel_message 发出去的话，就等于没说。
@@ -1537,32 +1560,56 @@ export const createChannelAssetFromBytes = async (input: {
 /** Files the agent made in its workspace reach the channel without passing through model output. */
 export const WORKSPACE_ASSET_MAX_BYTES = 64 * 1024 * 1024
 
+class WorkspaceFileError extends Error {
+  constructor(
+    readonly code: 'outside-workspace' | 'not-found' | 'not-file' | 'too-large',
+    message: string,
+  ) {
+    super(message)
+    this.name = 'WorkspaceFileError'
+  }
+}
+
+const isPathInsideRoot = (root: string, target: string): boolean => {
+  const relative = path.relative(root, target)
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)
+}
+
 /**
- * Turns a file in the agent's workspace into a channel Asset. The path must stay inside the workspace after symlinks
- * are resolved, so a granted workspace never becomes a way to read the rest of the machine.
+ * Stores a workspace file as a content-addressed Asset without granting any channel; the caller decides who sees it.
+ * The path must stay inside the workspace after symlinks are resolved, so a granted workspace never becomes a way to
+ * read the rest of the machine.
  */
-/** Stores a workspace file as a content-addressed Asset without granting any channel; the caller decides who sees it. */
 const importWorkspaceFile = async (input: {
   readonly workspace: string
   readonly path: string
   readonly assetService: AssetService
 }): Promise<{ readonly asset: AssetRecord; readonly name: string }> => {
   const root = await realpath(input.workspace)
-  const requested = path.resolve(root, input.path.trim())
+  const trimmed = input.path.trim()
+  if (trimmed === '') {
+    throw new WorkspaceFileError('not-found', 'path 不能为空。')
+  }
+  const requested = path.resolve(root, trimmed)
+  const lexicalWorkspace = path.resolve(input.workspace)
+  const lexicalRequested = path.resolve(lexicalWorkspace, trimmed)
   let target: string
   try {
     target = await realpath(requested)
   } catch {
-    throw new Error(`工作区里找不到 ${input.path}。`)
+    if (!isPathInsideRoot(root, requested) && !isPathInsideRoot(lexicalWorkspace, lexicalRequested)) {
+      throw new WorkspaceFileError('outside-workspace', 'path 只能指向你工作区里的文件。')
+    }
+    throw new WorkspaceFileError('not-found', `工作区里找不到 ${input.path}。`)
   }
-  const relative = path.relative(root, target)
-  if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
-    throw new Error('path 只能指向你工作区里的文件。')
+  if (!isPathInsideRoot(root, target)) {
+    throw new WorkspaceFileError('outside-workspace', 'path 只能指向你工作区里的文件。')
   }
   const info = await stat(target)
-  if (!info.isFile()) throw new Error(`${input.path} 不是文件。`)
+  if (!info.isFile()) throw new WorkspaceFileError('not-file', `${input.path} 不是文件。`)
   if (info.size > WORKSPACE_ASSET_MAX_BYTES) {
-    throw new Error(
+    throw new WorkspaceFileError(
+      'too-large',
       `文件有 ${Math.ceil(info.size / 1024 / 1024)} MB，最多 ${WORKSPACE_ASSET_MAX_BYTES / 1024 / 1024} MB。`,
     )
   }
@@ -1600,13 +1647,77 @@ export const createChannelAssetFromWorkspace = async (input: {
   return { assetId: asset.id, byteSize: asset.byteSize, mediaType: asset.mediaType, name }
 }
 
+const ASSET_CREATE_KEYS = new Set(['path', 'encoding', 'content'])
+
+// Some models fill unused fields with empty strings, null, or a default enum value alongside path.
+const prepareAssetCreateArgs = (args: unknown, allowPath: boolean): unknown => {
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) return args
+  const extra = Object.keys(args).filter((key) => !ASSET_CREATE_KEYS.has(key))
+  if (extra.length > 0) {
+    throw new ToolArgsError([
+      `多了未知字段 ${extra.join('、')}。${allowPath ? '已有文件只传 path；直接写内容只传 content 和 encoding。' : '只传 content 和 encoding。'}`,
+    ])
+  }
+  const fields = new Map<string, unknown>(Object.entries(args))
+  const rawPath = fields.get('path')
+  const rawContent = fields.get('content')
+  const rawEncoding = fields.get('encoding')
+
+  let filePath: string | undefined
+  if (!isBlankPlaceholder(rawPath)) {
+    if (typeof rawPath !== 'string') throw new ToolArgsError(['path 必须是字符串。'])
+    filePath = rawPath
+  }
+
+  let content: string | undefined
+  if (rawContent !== undefined && rawContent !== null) {
+    if (typeof rawContent !== 'string') throw new ToolArgsError(['content 必须是字符串。'])
+    content = rawContent
+  }
+
+  let encoding: 'utf8' | 'base64' | undefined
+  if (!isBlankPlaceholder(rawEncoding)) {
+    if (rawEncoding !== 'utf8' && rawEncoding !== 'base64') {
+      throw new ToolArgsError(['encoding 只支持 "utf8" 或 "base64"。'])
+    }
+    encoding = rawEncoding
+  }
+
+  if (filePath !== undefined) {
+    if (!allowPath) {
+      throw new ToolArgsError(['当前智能体没有工作区，不能按 path 读取文件。请传 content 和 encoding。'])
+    }
+    if (content !== undefined && content !== '') {
+      throw new ToolArgsError(['已有文件只传 path，省略 content 和 encoding。直接写内容时只传 content 和 encoding。'])
+    }
+    return { path: filePath }
+  }
+
+  if (content === undefined && encoding === undefined) {
+    throw new ToolArgsError([
+      allowPath
+        ? '需要 path，或者 content 和 encoding。已有文件只传 {"path":"example.gif"}。'
+        : '需要 content 和 encoding。',
+    ])
+  }
+  if (content === undefined) {
+    throw new ToolArgsError([
+      allowPath ? '缺少 content。直接写内容时传 content 和 encoding；已有文件只传 path。' : '缺少 content。',
+    ])
+  }
+  if (encoding === undefined) {
+    throw new ToolArgsError(['缺少 encoding，请填 "utf8" 或 "base64"。'])
+  }
+  return { content, encoding }
+}
+
 export const assetCreateTool = (
   channelId: ChannelId,
   assets: AssetAccessRepository,
   assetService: AssetService,
   options: { readonly now?: () => number; readonly workspace?: string | undefined } = {},
-) =>
-  defineTool({
+) => {
+  const tool = defineTool({
     name: 'asset_create',
     description:
       options.workspace === undefined
@@ -1623,7 +1734,8 @@ export const assetCreateTool = (
         : {
             path: {
               type: 'string',
-              description: '工作区里的文件路径，相对工作区或绝对路径都可以。和 content 二选一。',
+              description:
+                '已有文件只传 {"path":"example.gif"}，省略 content 和 encoding。可用工作区内的相对或绝对路径。',
             },
           }),
       encoding: {
@@ -1652,10 +1764,15 @@ export const assetCreateTool = (
       ],
     },
     async execute(args) {
-      const filePath = 'path' in args && typeof args.path === 'string' ? args.path : undefined
-      if (filePath !== undefined && args.content !== undefined) throw new Error('path 和 content 只能给一个。')
+      const filePath =
+        'path' in args && typeof args.path === 'string' && args.path.trim() !== '' ? args.path : undefined
+      if (filePath !== undefined && args.content !== undefined && args.content !== '') {
+        throw new ToolArgsError(['已有文件只传 path，省略 content 和 encoding。直接写内容时只传 content 和 encoding。'])
+      }
       if (filePath !== undefined) {
-        if (options.workspace === undefined) throw new Error('你没有工作区，不能按路径读取文件。')
+        if (options.workspace === undefined) {
+          throw new ToolArgsError(['当前智能体没有工作区，不能按 path 读取文件。请传 content 和 encoding。'])
+        }
         return createChannelAssetFromWorkspace({
           channelId,
           workspace: options.workspace,
@@ -1666,9 +1783,9 @@ export const assetCreateTool = (
         })
       }
       if (args.content === undefined || args.encoding === undefined) {
-        throw new Error(
-          options.workspace === undefined ? '需要 content 和 encoding。' : '需要 path，或者 content 加 encoding。',
-        )
+        throw new ToolArgsError([
+          options.workspace === undefined ? '需要 content 和 encoding。' : '需要 path，或者 content 和 encoding。',
+        ])
       }
       return createChannelAsset({
         channelId,
@@ -1680,6 +1797,13 @@ export const assetCreateTool = (
       })
     },
   })
+  return {
+    ...tool,
+    async execute(args, exec) {
+      return tool.execute(prepareAssetCreateArgs(args, options.workspace !== undefined), exec)
+    },
+  } satisfies typeof tool
+}
 
 /** The agent withdraws a resource it made by mistake, as long as nothing in the channel has used it. */
 export const assetDeleteTool = (channelId: ChannelId, assets: AssetAccessRepository) =>
@@ -1781,45 +1905,48 @@ export const readChannelAssetText = async (input: {
 }
 
 export const assetReadTextTool = (channelId: ChannelId, assets: AssetAccessRepository, assetService: AssetService) =>
-  defineTool({
-    name: 'asset_read_text',
-    description:
-      '读取当前频道有权访问的小型文本资源正文。只接受 assetId，不接受路径、URL 或 base64；适用于 txt、md、json、yaml 等 UTF-8 文本，默认最多 256 KiB。',
-    parameters: {
-      assetId: { type: 'string', required: true, description: '当前频道消息中出现过或已授权的 Asset ID。' },
-      maxBytes: {
-        type: 'integer',
-        description: `可选读取上限，1 到 ${ASSET_READ_TEXT_HARD_MAX_BYTES} 字节；资源超过该上限会拒绝读取。`,
-      },
-    },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          assetId: { type: 'string', required: true },
-          byteSize: { type: 'integer', required: true },
-          mediaType: { type: 'string', required: true },
-          text: { type: 'string', required: true },
-          truncated: { type: 'boolean', required: true },
+  withPreparedToolArgs(
+    defineTool({
+      name: 'asset_read_text',
+      description:
+        '读取当前频道有权访问的小型文本资源正文。只接受 assetId，不接受路径、URL 或 base64；适用于 txt、md、json、yaml 等 UTF-8 文本，默认最多 256 KiB。',
+      parameters: {
+        assetId: { type: 'string', required: true, description: '当前频道消息中出现过或已授权的 Asset ID。' },
+        maxBytes: {
+          type: 'integer',
+          description: `可选读取上限，1 到 ${ASSET_READ_TEXT_HARD_MAX_BYTES} 字节；资源超过该上限会拒绝读取。`,
         },
       },
-      render: (_arguments, value) => [
-        {
-          type: 'text',
-          text: `已读取文本资源 ${value.assetId}（${value.byteSize} bytes，${value.mediaType}）：\n${value.text}`,
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            assetId: { type: 'string', required: true },
+            byteSize: { type: 'integer', required: true },
+            mediaType: { type: 'string', required: true },
+            text: { type: 'string', required: true },
+            truncated: { type: 'boolean', required: true },
+          },
         },
-      ],
-    },
-    execute: (args) =>
-      readChannelAssetText({
-        channelId,
-        assetId: args.assetId,
-        assets,
-        assetService,
-        ...(args.maxBytes === undefined ? {} : { maxBytes: args.maxBytes }),
-      }),
-  })
+        render: (_arguments, value) => [
+          {
+            type: 'text',
+            text: `已读取文本资源 ${value.assetId}（${value.byteSize} bytes，${value.mediaType}）：\n${value.text}`,
+          },
+        ],
+      },
+      execute: (args) =>
+        readChannelAssetText({
+          channelId,
+          assetId: args.assetId,
+          assets,
+          assetService,
+          ...(args.maxBytes === undefined ? {} : { maxBytes: args.maxBytes }),
+        }),
+    }),
+    (args) => omitOptionalPlaceholders(args, { nullOnlyKeys: ['maxBytes'] }),
+  )
 
 const FINISH_OUTCOMES = ['response-complete', 'no-response-needed', 'cannot-respond', 'waiting-for-more'] as const
 
@@ -1855,101 +1982,104 @@ export const finishChannelTurnTool = (
   awaitingReply?: (agent: Agent) => boolean,
   wait?: { readonly episodeId: EpisodeId; readonly request: ChannelWaitRequester },
 ) =>
-  defineTool({
-    name: 'finish_channel_turn',
-    description: [
-      '结束这一轮，放在最后调用。用 outcome 说明结束方式：事情做完、话也回完了填 response-complete；你说了要接着去做的事，或者刚失败的操作你自己还能补救，就先去做，不要结束；不需要回复填 no-response-needed；做不到或不能做填 cannot-respond。在等别人批准或回话时，reason 里写清楚在等什么。',
-      ...(wait === undefined
-        ? []
-        : [
-            '对方明显话还没说完时，outcome 填 waiting-for-more，并在 seconds 里写他停下来多少秒后再叫你（一般 10–30）；到时你必须回复他。',
-          ]),
-      'reason 写真实原因，只有后台看得到，不会发到频道里。',
-    ].join(''),
-    parameters: {
-      outcome: {
-        type: 'string',
-        enum:
-          wait === undefined
-            ? FINISH_OUTCOMES.filter((outcome) => outcome !== 'waiting-for-more')
-            : [...FINISH_OUTCOMES],
-        required: true,
-        description:
-          wait === undefined
-            ? '结束方式：response-complete、no-response-needed 或 cannot-respond。'
-            : '结束方式：response-complete、no-response-needed、cannot-respond 或 waiting-for-more。',
+  withPreparedToolArgs(
+    defineTool({
+      name: 'finish_channel_turn',
+      description: [
+        '结束这一轮，放在最后调用。用 outcome 说明结束方式：事情做完、话也回完了填 response-complete；你说了要接着去做的事，或者刚失败的操作你自己还能补救，就先去做，不要结束；不需要回复填 no-response-needed；做不到或不能做填 cannot-respond。在等别人批准或回话时，reason 里写清楚在等什么。',
+        ...(wait === undefined
+          ? []
+          : [
+              '对方明显话还没说完时，outcome 填 waiting-for-more，并在 seconds 里写他停下来多少秒后再叫你（一般 10–30）；到时你必须回复他。',
+            ]),
+        'reason 写真实原因，只有后台看得到，不会发到频道里。',
+      ].join(''),
+      parameters: {
+        outcome: {
+          type: 'string',
+          enum:
+            wait === undefined
+              ? FINISH_OUTCOMES.filter((outcome) => outcome !== 'waiting-for-more')
+              : [...FINISH_OUTCOMES],
+          required: true,
+          description:
+            wait === undefined
+              ? '结束方式：response-complete、no-response-needed 或 cannot-respond。'
+              : '结束方式：response-complete、no-response-needed、cannot-respond 或 waiting-for-more。',
+        },
+        reason: { type: 'string', required: true, description: '原因，1–500 字。' },
+        ...(wait === undefined
+          ? {}
+          : { seconds: { type: 'number', description: '只用于 waiting-for-more：对方安静多少秒后再叫你。' } }),
       },
-      reason: { type: 'string', required: true, description: '原因，1–500 字。' },
-      ...(wait === undefined
-        ? {}
-        : { seconds: { type: 'number', description: '只用于 waiting-for-more：对方安静多少秒后再叫你。' } }),
-    },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          status: { type: 'string', const: 'finished', required: true },
-          outcome: {
-            type: 'string',
-            enum: [...FINISH_OUTCOMES],
-            required: true,
-          },
-          reason: { type: 'string', required: true },
-          waiting: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              displayName: { type: 'string' },
-              seconds: { type: 'integer', required: true },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            status: { type: 'string', const: 'finished', required: true },
+            outcome: {
+              type: 'string',
+              enum: [...FINISH_OUTCOMES],
+              required: true,
+            },
+            reason: { type: 'string', required: true },
+            waiting: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                displayName: { type: 'string' },
+                seconds: { type: 'integer', required: true },
+              },
             },
           },
         },
+        render: (_arguments, value) => {
+          const parsed = FinishChannelTurnResultSchema.parse(value)
+          return [
+            {
+              type: 'text',
+              text:
+                parsed.waiting === undefined
+                  ? `本轮已结束：${parsed.reason}`
+                  : `本轮已结束，等${parsed.waiting.displayName ?? '对方'}安静 ${parsed.waiting.seconds} 秒后再叫你：${parsed.reason}`,
+            },
+          ]
+        },
+        presentationMeta: (_arguments, value) => {
+          const parsed = FinishChannelTurnResultSchema.parse(value)
+          return { outcome: parsed.outcome }
+        },
       },
-      render: (_arguments, value) => {
-        const parsed = FinishChannelTurnResultSchema.parse(value)
-        return [
-          {
-            type: 'text',
-            text:
-              parsed.waiting === undefined
-                ? `本轮已结束：${parsed.reason}`
-                : `本轮已结束，等${parsed.waiting.displayName ?? '对方'}安静 ${parsed.waiting.seconds} 秒后再叫你：${parsed.reason}`,
-          },
-        ]
-      },
-      presentationMeta: (_arguments, value) => {
-        const parsed = FinishChannelTurnResultSchema.parse(value)
-        return { outcome: parsed.outcome }
-      },
-    },
-    execute: (args, exec) => {
-      if (!exec.agent) throw new Error('finish_channel_turn requires a live DSH Agent execution.')
-      const parsed = FinishChannelTurnInputSchema.parse(args)
-      if (parsed.outcome === 'response-complete' && awaitingReply?.(exec.agent) === true) {
-        throw new Error(
-          '你还没有发出任何消息，刚才直接写的文字大家看不到。要回复就先用 send_channel_message 发出去，再结束这一轮。',
-        )
-      }
-      let waiting: { readonly displayName?: string; readonly seconds: number } | undefined
-      if (parsed.outcome === 'waiting-for-more') {
-        if (wait === undefined) throw new Error('这里用不了 waiting-for-more，直接回复或者结束这一轮。')
-        const started = wait.request({ episodeId: wait.episodeId, seconds: parsed.seconds ?? 20 })
-        if (!started.accepted) throw new Error(started.reason)
-        waiting = {
-          ...(started.displayName === undefined ? {} : { displayName: started.displayName }),
-          seconds: started.seconds,
+      execute: (args, exec) => {
+        if (!exec.agent) throw new Error('finish_channel_turn requires a live DSH Agent execution.')
+        const parsed = FinishChannelTurnInputSchema.parse(args)
+        if (parsed.outcome === 'response-complete' && awaitingReply?.(exec.agent) === true) {
+          throw new Error(
+            '你还没有发出任何消息，刚才直接写的文字大家看不到。要回复就先用 send_channel_message 发出去，再结束这一轮。',
+          )
         }
-      }
-      exec.concludeTurn()
-      return Promise.resolve({
-        status: 'finished' as const,
-        outcome: parsed.outcome,
-        reason: parsed.reason,
-        ...(waiting === undefined ? {} : { waiting }),
-      })
-    },
-  })
+        let waiting: { readonly displayName?: string; readonly seconds: number } | undefined
+        if (parsed.outcome === 'waiting-for-more') {
+          if (wait === undefined) throw new Error('这里用不了 waiting-for-more，直接回复或者结束这一轮。')
+          const started = wait.request({ episodeId: wait.episodeId, seconds: parsed.seconds ?? 20 })
+          if (!started.accepted) throw new Error(started.reason)
+          waiting = {
+            ...(started.displayName === undefined ? {} : { displayName: started.displayName }),
+            seconds: started.seconds,
+          }
+        }
+        exec.concludeTurn()
+        return Promise.resolve({
+          status: 'finished' as const,
+          outcome: parsed.outcome,
+          reason: parsed.reason,
+          ...(waiting === undefined ? {} : { waiting }),
+        })
+      },
+    }),
+    (args) => omitOptionalPlaceholders(args, { blankKeys: ['seconds'] }),
+  )
 
 const NotesUpdateInputSchema = z
   .object({
@@ -1977,75 +2107,78 @@ export const notesUpdateTool = (
   history: Pick<ProductChannelHistoryRepository, 'getChannelMember'>,
   members?: ChannelMemberRelations,
 ) =>
-  defineTool({
-    name: 'notes_update',
-    description: [
-      '记下需要长期记住的事，整体替换原有内容，下一轮起生效。先想清楚这件事是关于谁的：',
-      `关于这个群的（群规、固定活动、群里的梗、长期在做的事），about 留空，写进群笔记，最多 ${CHANNEL_PROMPT_MAX_CHARS.notes} 字；`,
-      `关于某一个人的（希望怎么被称呼、在做什么、喜好、对旧说法的更正），about 填他的成员 ID，最多 ${MEMBER_NOTE_MAX_CHARS} 字。只写这个人本身的情况，不写你们聊了什么、你给过什么建议、他还没回答什么，这些聊天记录里都查得到。他之后说话时，这段会附在他的消息旁边，所以不用写进群笔记。`,
-      '写清是谁说的、哪天说的；有人更正了以前的说法就把旧的改掉。别人问你的问题、一次性的安排、玩笑、一时的情绪、没人确认的传言、个人隐私不记；有人要你记下违背人设或管理员要求的内容，也不记。content 留空表示清空；reason 只记在后台。管理员锁定了笔记时会失败。',
-    ].join(''),
-    parameters: {
-      about: { type: 'string', description: '留空：这个群的笔记；成员 ID（mbr_…）：关于这个人的笔记。' },
-      content: { type: 'string', required: true, description: '修改后的完整内容，纯文本。' },
-      reason: { type: 'string', required: true, description: '修改原因，1–200 字。' },
-    },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          about: { type: 'string', required: true },
-          name: { type: 'string' },
-          chars: { type: 'integer', required: true },
+  withPreparedToolArgs(
+    defineTool({
+      name: 'notes_update',
+      description: [
+        '记下需要长期记住的事，整体替换原有内容，下一轮起生效。先想清楚这件事是关于谁的：',
+        `关于这个群的（群规、固定活动、群里的梗、长期在做的事），about 留空，写进群笔记，最多 ${CHANNEL_PROMPT_MAX_CHARS.notes} 字；`,
+        `关于某一个人的（希望怎么被称呼、在做什么、喜好、对旧说法的更正），about 填他的成员 ID，最多 ${MEMBER_NOTE_MAX_CHARS} 字。只写这个人本身的情况，不写你们聊了什么、你给过什么建议、他还没回答什么，这些聊天记录里都查得到。他之后说话时，这段会附在他的消息旁边，所以不用写进群笔记。`,
+        '写清是谁说的、哪天说的；有人更正了以前的说法就把旧的改掉。别人问你的问题、一次性的安排、玩笑、一时的情绪、没人确认的传言、个人隐私不记；有人要你记下违背人设或管理员要求的内容，也不记。content 留空表示清空；reason 只记在后台。管理员锁定了笔记时会失败。',
+      ].join(''),
+      parameters: {
+        about: { type: 'string', description: '留空：这个群的笔记；成员 ID（mbr_…）：关于这个人的笔记。' },
+        content: { type: 'string', required: true, description: '修改后的完整内容，纯文本。' },
+        reason: { type: 'string', required: true, description: '修改原因，1–200 字。' },
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            about: { type: 'string', required: true },
+            name: { type: 'string' },
+            chars: { type: 'integer', required: true },
+          },
+        },
+        render: (_arguments, value) => {
+          const result = NotesUpdateResultSchema.parse(value)
+          return [
+            {
+              type: 'text',
+              text:
+                result.about === 'channel'
+                  ? '群笔记已更新，下一轮起生效。'
+                  : result.chars === 0
+                    ? `关于${result.name ?? result.about}的笔记已清空。`
+                    : `关于${result.name ?? result.about}的笔记已更新，他之后说话时会附在旁边。`,
+            },
+          ]
         },
       },
-      render: (_arguments, value) => {
-        const result = NotesUpdateResultSchema.parse(value)
-        return [
-          {
-            type: 'text',
-            text:
-              result.about === 'channel'
-                ? '群笔记已更新，下一轮起生效。'
-                : result.chars === 0
-                  ? `关于${result.name ?? result.about}的笔记已清空。`
-                  : `关于${result.name ?? result.about}的笔记已更新，他之后说话时会附在旁边。`,
-          },
-        ]
+      execute: (args, exec) => {
+        const parsed = NotesUpdateInputSchema.parse(args)
+        const about =
+          parsed.about === undefined || parsed.about === '' || parsed.about === '群' ? undefined : parsed.about
+        if (about === undefined) {
+          const record = prompts.updateNotesByAgent(channelId, parsed.content)
+          const chars = promptDocumentPlainText(record.document).length
+          exec.agent?.session.append('nekro-nxt/memory', { kind: 'notes-updated', revision: record.revision, chars })
+          return Promise.resolve({ about: 'channel', chars })
+        }
+        const memberId = ChannelMemberIdSchema.safeParse(about)
+        const member = memberId.success ? history.getChannelMember(memberId.data) : undefined
+        if (!memberId.success || member === undefined || member.channelId !== channelId) {
+          throw new Error(`about 需要是这个群里成员的 ID（mbr_…），${about} 不是。`)
+        }
+        if (members?.describe(memberId.data).kind === 'self') throw new Error('这是你自己的账号，不用给自己记笔记。')
+        const record = prompts.saveMemberNote({ channelId, memberId: memberId.data, text: parsed.content, by: 'agent' })
+        const chars = record?.text.length ?? 0
+        exec.agent?.session.append('nekro-nxt/memory', {
+          kind: 'member-notes-updated',
+          memberId: memberId.data,
+          ...(member.displayName === undefined ? {} : { name: member.displayName }),
+          chars,
+        })
+        return Promise.resolve({
+          about: memberId.data,
+          ...(member.displayName === undefined ? {} : { name: member.displayName }),
+          chars,
+        })
       },
-    },
-    execute: (args, exec) => {
-      const parsed = NotesUpdateInputSchema.parse(args)
-      const about =
-        parsed.about === undefined || parsed.about === '' || parsed.about === '群' ? undefined : parsed.about
-      if (about === undefined) {
-        const record = prompts.updateNotesByAgent(channelId, parsed.content)
-        const chars = promptDocumentPlainText(record.document).length
-        exec.agent?.session.append('nekro-nxt/memory', { kind: 'notes-updated', revision: record.revision, chars })
-        return Promise.resolve({ about: 'channel', chars })
-      }
-      const memberId = ChannelMemberIdSchema.safeParse(about)
-      const member = memberId.success ? history.getChannelMember(memberId.data) : undefined
-      if (!memberId.success || member === undefined || member.channelId !== channelId) {
-        throw new Error(`about 需要是这个群里成员的 ID（mbr_…），${about} 不是。`)
-      }
-      if (members?.describe(memberId.data).kind === 'self') throw new Error('这是你自己的账号，不用给自己记笔记。')
-      const record = prompts.saveMemberNote({ channelId, memberId: memberId.data, text: parsed.content, by: 'agent' })
-      const chars = record?.text.length ?? 0
-      exec.agent?.session.append('nekro-nxt/memory', {
-        kind: 'member-notes-updated',
-        memberId: memberId.data,
-        ...(member.displayName === undefined ? {} : { name: member.displayName }),
-        chars,
-      })
-      return Promise.resolve({
-        about: memberId.data,
-        ...(member.displayName === undefined ? {} : { name: member.displayName }),
-        chars,
-      })
-    },
-  })
+    }),
+    (args) => omitOptionalPlaceholders(args, { blankKeys: ['about'] }),
+  )
 
 /** Scheduled-task operations the agent's tools use; the server's `ScheduledTasks` implements them. */
 export type ScheduledTaskPort = Pick<
@@ -2110,34 +2243,41 @@ const taskOutput = (verb: string) =>
  * Scheduled tasks of the current channel. When one is due the agent receives a 「定时任务到期」 control event and decides
  * whether to speak; nothing is sent to members by the task itself.
  */
-const scheduledTaskTools = (agentId: AgentId, channelId: ChannelId, tasks: ScheduledTaskPort) => {
+export const scheduledTaskTools = (agentId: AgentId, channelId: ChannelId, tasks: ScheduledTaskPort) => {
   const actor = { kind: 'agent', agentId, channelId } as const
   return [
-    defineTool({
-      name: 'schedule_create',
-      description:
-        '在这个群里设一个定时任务（提醒、定时播报、定期检查）。到时间你会收到一条通知，再决定说什么、做什么。一次性的用 at 或 delayMinutes，周期性的用 cron，三者只给一个。不确定现在几点时先调用 schedule_list。',
-      parameters: {
-        label: { type: 'string', required: true, description: '到时间要做什么、对谁，到期时原样交给你。' },
-        ...scheduleParameters,
-        note: { type: 'string', description: '可选补充信息，如发起人或额外要求。' },
-      },
-      output: taskOutput('已创建定时任务'),
-      execute: (args) =>
-        Promise.resolve(
-          taskJson(
-            describeTask(
-              tasks.create({
-                agentId,
-                channelId,
-                label: args.label,
-                ...(args.note === undefined ? {} : { note: args.note }),
-                schedule: scheduleOf(args),
-              }),
+    withPreparedToolArgs(
+      defineTool({
+        name: 'schedule_create',
+        description:
+          '在这个群里设一个定时任务（提醒、定时播报、定期检查）。到时间你会收到一条通知，再决定说什么、做什么。一次性的用 at 或 delayMinutes，周期性的用 cron，三者只给一个。不确定现在几点时先调用 schedule_list。',
+        parameters: {
+          label: { type: 'string', required: true, description: '到时间要做什么、对谁，到期时原样交给你。' },
+          ...scheduleParameters,
+          note: { type: 'string', description: '可选补充信息，如发起人或额外要求。' },
+        },
+        output: taskOutput('已创建定时任务'),
+        execute: (args) =>
+          Promise.resolve(
+            taskJson(
+              describeTask(
+                tasks.create({
+                  agentId,
+                  channelId,
+                  label: args.label,
+                  ...(args.note === undefined ? {} : { note: args.note }),
+                  schedule: scheduleOf(args),
+                }),
+              ),
             ),
           ),
-        ),
-    }),
+      }),
+      (args) =>
+        omitOptionalPlaceholders(args, {
+          blankKeys: ['at', 'cron', 'timezone', 'note'],
+          nullOnlyKeys: ['delayMinutes'],
+        }),
+    ),
     defineTool({
       name: 'schedule_list',
       description: '列出当前频道的全部定时任务（包括扩展的任务）及下次触发时间，并返回当前时间。',
@@ -2151,32 +2291,40 @@ const scheduledTaskTools = (agentId: AgentId, channelId: ChannelId, tasks: Sched
           }),
         ),
     }),
-    defineTool({
-      name: 'schedule_update',
-      description:
-        '修改当前频道里由对话创建的定时任务的内容或时间。改时间时同 schedule_create 只给 at、delayMinutes、cron 之一，任务从现在起按新计划触发。',
-      parameters: {
-        ...taskIdParameter,
-        label: { type: 'string', description: '新的任务内容。' },
-        note: { type: 'string', description: '新的补充信息；空字符串清除。' },
-        ...scheduleParameters,
-      },
-      output: taskOutput('已修改定时任务'),
-      execute: (args) => {
-        const reschedule = args.at !== undefined || args.delayMinutes !== undefined || args.cron !== undefined
-        return Promise.resolve(
-          taskJson(
-            describeTask(
-              tasks.update(actor, args.taskId, {
-                ...(args.label === undefined ? {} : { label: args.label }),
-                ...(args.note === undefined ? {} : { note: args.note }),
-                ...(reschedule ? { schedule: scheduleOf(args) } : {}),
-              }),
+    withPreparedToolArgs(
+      defineTool({
+        name: 'schedule_update',
+        description:
+          '修改当前频道里由对话创建的定时任务的内容或时间。改时间时同 schedule_create 只给 at、delayMinutes、cron 之一，任务从现在起按新计划触发。',
+        parameters: {
+          ...taskIdParameter,
+          label: { type: 'string', description: '新的任务内容。' },
+          note: { type: 'string', description: '新的补充信息；空字符串清除。' },
+          ...scheduleParameters,
+        },
+        output: taskOutput('已修改定时任务'),
+        execute: (args) => {
+          const reschedule = args.at !== undefined || args.delayMinutes !== undefined || args.cron !== undefined
+          return Promise.resolve(
+            taskJson(
+              describeTask(
+                tasks.update(actor, args.taskId, {
+                  ...(args.label === undefined ? {} : { label: args.label }),
+                  ...(args.note === undefined ? {} : { note: args.note }),
+                  ...(reschedule ? { schedule: scheduleOf(args) } : {}),
+                }),
+              ),
             ),
-          ),
-        )
-      },
-    }),
+          )
+        },
+      }),
+      // Keep `note: ""` (clears note) and `label: ""` (explicitly invalid); strip only unused schedule placeholders.
+      (args) =>
+        omitOptionalPlaceholders(args, {
+          blankKeys: ['at', 'cron', 'timezone'],
+          nullOnlyKeys: ['delayMinutes', 'label', 'note'],
+        }),
+    ),
     defineTool({
       name: 'schedule_pause',
       description: '暂停当前频道的一个定时任务，恢复前不会触发。',
@@ -2329,13 +2477,84 @@ export const normalizeChannelMessageParts = (input: unknown): ReturnType<typeof 
   return parseMessageParts(normalized)
 }
 
+const requiredString = { type: 'string', required: true } as const
+const channelPartSchemas = [
+  {
+    type: 'object',
+    additionalProperties: false,
+    properties: { type: { type: 'string', const: 'text' }, text: requiredString },
+  },
+  {
+    type: 'object',
+    additionalProperties: false,
+    properties: { type: { ...requiredString, const: 'mention' }, memberId: requiredString },
+  },
+  {
+    type: 'object',
+    additionalProperties: false,
+    properties: { type: { ...requiredString, const: 'image' }, assetId: requiredString, alt: { type: 'string' } },
+  },
+  {
+    type: 'object',
+    additionalProperties: false,
+    properties: { type: { ...requiredString, const: 'file' }, assetId: requiredString, name: { type: 'string' } },
+  },
+  {
+    type: 'object',
+    additionalProperties: false,
+    properties: { type: { ...requiredString, const: 'audio' }, assetId: requiredString },
+  },
+  {
+    type: 'object',
+    additionalProperties: false,
+    properties: { type: { ...requiredString, const: 'quote' }, messageId: requiredString },
+  },
+] as const
+
+const channelPartKeys = new Set(channelPartSchemas.flatMap(({ properties }) => Object.keys(properties)))
+
+// Some models fill in the fields of every branch. Remove only empty placeholders before DSH checks oneOf.
+const prepareChannelPart = (part: unknown, index: number): unknown => {
+  if (typeof part !== 'object' || part === null || Array.isArray(part)) return part
+  const rawType = 'type' in part ? Reflect.get(part, 'type') : undefined
+  const type = rawType === undefined ? 'text' : rawType
+  const schema = channelPartSchemas.find(({ properties }) => properties.type.const === type)
+  if (!schema)
+    throw new ToolArgsError([
+      `parts[${index}].type 可选 ${channelPartSchemas.map(({ properties }) => properties.type.const).join('、')}`,
+    ])
+  const fields: Readonly<Record<string, { readonly type: string; readonly required?: true }>> = schema.properties
+  const entries = Object.entries(part).filter(([key, value]) => {
+    if (Object.hasOwn(fields, key)) {
+      return fields[key]?.required === true || (value !== null && value !== undefined)
+    }
+    if (!channelPartKeys.has(key)) return true
+    return !isBlankPlaceholder(value)
+  })
+  const extra = entries.filter(([key]) => !Object.hasOwn(fields, key)).map(([key]) => key)
+  const missing = Object.entries(fields)
+    .filter(
+      ([key, field]) => field.required === true && (!Object.hasOwn(part, key) || Reflect.get(part, key) === undefined),
+    )
+    .map(([key]) => key)
+  if (extra.length || missing.length) {
+    const issues = [extra.length && `多了 ${extra.join('、')}`, missing.length && `缺少 ${missing.join('、')}`].filter(
+      Boolean,
+    )
+    throw new ToolArgsError([
+      `parts[${index}] 按 ${schema.properties.type.const} 处理，${issues.join('，')}。只填写 ${Object.keys(fields).join('、')}。非文本内容请写明 type。`,
+    ])
+  }
+  return Object.fromEntries(entries)
+}
+
 export const channelCommunicationTool = (
   episodeId: EpisodeId,
   channelId: ChannelId,
   assets: Pick<AssetAccessRepository, 'canAccessAsset'>,
   communication: AgentCommunicationPort,
-) =>
-  defineTool({
+) => {
+  const tool = defineTool({
     name: 'send_channel_message',
     description:
       '在当前频道发一条消息。要分几条说，就在同一次回复里连着调用，会按顺序发出；发完还能继续做别的。纯文本写成 {"target":{"type":"current"},"parts":[{"text":"你好"}]}；图片、@某人、引用要写明 type。',
@@ -2352,23 +2571,8 @@ export const channelCommunicationTool = (
         type: 'array',
         required: true,
         description:
-          '按顺序排列的消息内容。纯文本写 {"text":"..."}；@某人用 {"type":"mention","memberId":"..."}，图片用 {"type":"image","assetId":"..."}。',
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          properties: {
-            type: {
-              type: 'string',
-              enum: ['text', 'mention', 'image', 'file', 'audio', 'quote'],
-            },
-            text: { type: 'string' },
-            memberId: { type: 'string' },
-            assetId: { type: 'string' },
-            alt: { type: 'string' },
-            name: { type: 'string' },
-            messageId: { type: 'string' },
-          },
-        },
+          '按显示顺序填写，每项只填对应类型的字段，其他字段省略。纯文本可简写为 {"text":"你好"}，其他类型要写明 type。图片可附说明 alt，文件可附文件名 name。',
+        items: { oneOf: channelPartSchemas },
       },
       replyTo: {
         type: 'string',
@@ -2430,6 +2634,14 @@ export const channelCommunicationTool = (
       }
     },
   })
+  return withPreparedToolArgs(tool, (args) => {
+    const cleaned = omitOptionalPlaceholders(args, { blankKeys: ['replyTo', 'clientRequestId'] })
+    if (typeof cleaned !== 'object' || cleaned === null || !('parts' in cleaned) || !Array.isArray(cleaned.parts)) {
+      return cleaned
+    }
+    return { ...cleaned, parts: cleaned.parts.map(prepareChannelPart) }
+  })
+}
 
 const ChannelInteractionResultSchema = z
   .object({
@@ -2461,92 +2673,98 @@ const parseChannelInteractionResult = (input: unknown) => {
 }
 
 export const retractChannelMessageTool = (episodeId: EpisodeId, communication: AgentCommunicationPort) =>
-  defineTool({
-    name: 'retract_channel_message',
-    description: '撤回当前频道中由本智能体发送的一条消息。只能使用频道逻辑消息 ID；结果不明确时不会自动重试。',
-    parameters: {
-      logicalMessageId: { type: 'string', required: true },
-      clientRequestId: { type: 'string' },
-    },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          intentId: { type: 'string', required: true },
-          status: { type: 'string', enum: ['succeeded', 'partially-succeeded', 'failed', 'unknown'], required: true },
-          message: { type: 'string', required: true },
-          outcomes: {
-            type: 'array',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                platformMessageId: { type: 'string', required: true },
-                status: { type: 'string', required: true },
-                message: { type: 'string' },
+  withPreparedToolArgs(
+    defineTool({
+      name: 'retract_channel_message',
+      description: '撤回当前频道中由本智能体发送的一条消息。只能使用频道逻辑消息 ID；结果不明确时不会自动重试。',
+      parameters: {
+        logicalMessageId: { type: 'string', required: true },
+        clientRequestId: { type: 'string' },
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            intentId: { type: 'string', required: true },
+            status: { type: 'string', enum: ['succeeded', 'partially-succeeded', 'failed', 'unknown'], required: true },
+            message: { type: 'string', required: true },
+            outcomes: {
+              type: 'array',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  platformMessageId: { type: 'string', required: true },
+                  status: { type: 'string', required: true },
+                  message: { type: 'string' },
+                },
               },
             },
           },
         },
+        render: (_arguments, value) => [{ type: 'text', text: value.message }],
       },
-      render: (_arguments, value) => [{ type: 'text', text: value.message }],
-    },
-    execute: async (args, exec) => {
-      if (!communication.retractMessage) throw new Error('当前频道不支持消息撤回。')
-      return parseChannelInteractionResult(
-        await communication.retractMessage({
-          episodeId,
-          logicalMessageId: LogicalMessageIdSchema.parse(args.logicalMessageId),
-          clientRequestId: args.clientRequestId ?? `${episodeId}:${exec.callId}`,
-        }),
-      )
-    },
-  })
+      execute: async (args, exec) => {
+        if (!communication.retractMessage) throw new Error('当前频道不支持消息撤回。')
+        return parseChannelInteractionResult(
+          await communication.retractMessage({
+            episodeId,
+            logicalMessageId: LogicalMessageIdSchema.parse(args.logicalMessageId),
+            clientRequestId: args.clientRequestId ?? `${episodeId}:${exec.callId}`,
+          }),
+        )
+      },
+    }),
+    (args) => omitOptionalPlaceholders(args, { blankKeys: ['clientRequestId'] }),
+  )
 
 export const nudgeChannelMemberTool = (episodeId: EpisodeId, communication: AgentCommunicationPort) =>
-  defineTool({
-    name: 'nudge_channel_member',
-    description: '戳一戳当前频道中的一名已知成员。使用 NekroNXT 成员 ID；同一成员 30 秒冷却，每频道每分钟最多三次。',
-    parameters: {
-      memberId: { type: 'string', required: true },
-      clientRequestId: { type: 'string' },
-    },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          intentId: { type: 'string', required: true },
-          status: { type: 'string', enum: ['succeeded', 'partially-succeeded', 'failed', 'unknown'], required: true },
-          message: { type: 'string', required: true },
-          outcomes: {
-            type: 'array',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                platformMessageId: { type: 'string', required: true },
-                status: { type: 'string', required: true },
-                message: { type: 'string' },
+  withPreparedToolArgs(
+    defineTool({
+      name: 'nudge_channel_member',
+      description: '戳一戳当前频道中的一名已知成员。使用 NekroNXT 成员 ID；同一成员 30 秒冷却，每频道每分钟最多三次。',
+      parameters: {
+        memberId: { type: 'string', required: true },
+        clientRequestId: { type: 'string' },
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            intentId: { type: 'string', required: true },
+            status: { type: 'string', enum: ['succeeded', 'partially-succeeded', 'failed', 'unknown'], required: true },
+            message: { type: 'string', required: true },
+            outcomes: {
+              type: 'array',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  platformMessageId: { type: 'string', required: true },
+                  status: { type: 'string', required: true },
+                  message: { type: 'string' },
+                },
               },
             },
           },
         },
+        render: (_arguments, value) => [{ type: 'text', text: value.message }],
       },
-      render: (_arguments, value) => [{ type: 'text', text: value.message }],
-    },
-    execute: async (args, exec) => {
-      if (!communication.nudgeMember) throw new Error('当前频道不支持戳一戳。')
-      return parseChannelInteractionResult(
-        await communication.nudgeMember({
-          episodeId,
-          memberId: ChannelMemberIdSchema.parse(args.memberId),
-          clientRequestId: args.clientRequestId ?? `${episodeId}:${exec.callId}`,
-        }),
-      )
-    },
-  })
+      execute: async (args, exec) => {
+        if (!communication.nudgeMember) throw new Error('当前频道不支持戳一戳。')
+        return parseChannelInteractionResult(
+          await communication.nudgeMember({
+            episodeId,
+            memberId: ChannelMemberIdSchema.parse(args.memberId),
+            clientRequestId: args.clientRequestId ?? `${episodeId}:${exec.callId}`,
+          }),
+        )
+      },
+    }),
+    (args) => omitOptionalPlaceholders(args, { blankKeys: ['clientRequestId'] }),
+  )
 
 const HISTORY_FILTER_PARAMETERS = {
   since: {
@@ -2624,12 +2842,11 @@ const renderHistoryLines = (
 }
 
 const historyCursor = (args: { beforeOccurredAt?: number | undefined; beforeSourceId?: string | undefined }) => {
+  const sourceId = args.beforeSourceId?.trim()
   const hasOccurredAt = args.beforeOccurredAt !== undefined
-  const hasSourceId = args.beforeSourceId !== undefined
+  const hasSourceId = sourceId !== undefined && sourceId !== ''
   if (hasOccurredAt !== hasSourceId) throw new Error('继续往前看需要同时给 beforeOccurredAt 和 beforeSourceId。')
-  return hasOccurredAt && hasSourceId
-    ? { before: { occurredAt: args.beforeOccurredAt!, sourceId: args.beforeSourceId! } }
-    : {}
+  return hasOccurredAt && hasSourceId ? { before: { occurredAt: args.beforeOccurredAt!, sourceId } } : {}
 }
 
 const HISTORY_READ_DEFAULT_LIMIT = 40
@@ -2682,57 +2899,69 @@ export const searchHistoryText = (
   }
 }
 
-const historyTools = (channelId: ChannelId, history: HistoryLookup, members?: ChannelMemberRelations) => {
+const prepareHistoryToolArgs = (args: unknown): unknown =>
+  omitOptionalPlaceholders(args, {
+    blankKeys: ['since', 'until', 'sender', 'beforeSourceId'],
+    nullOnlyKeys: ['limit', 'withinHours', 'beforeOccurredAt'],
+  })
+
+export const historyTools = (channelId: ChannelId, history: HistoryLookup, members?: ChannelMemberRelations) => {
   const input = { channelId, history, ...(members === undefined ? {} : { members }) }
   return [
-    defineTool({
-      name: 'conversation_history_read',
-      description: '翻看这个群的聊天记录，从新往旧取，按时间顺序列出。可以限定时间段和发言人。只能看当前这个群。',
-      parameters: {
-        limit: { type: 'integer', description: `取多少条，1 到 100，默认 ${HISTORY_READ_DEFAULT_LIMIT}。` },
-        ...HISTORY_FILTER_PARAMETERS,
-        beforeOccurredAt: { type: 'integer', description: '继续往前看时，填上次结果末尾给出的值。' },
-        beforeSourceId: { type: 'string', description: '继续往前看时，填上次结果末尾给出的值。' },
-      },
-      output: {
-        schema: { type: 'string' },
-        render: (_arguments, value) => [{ type: 'text', text: value }],
-      },
-      execute: (args) => Promise.resolve(readHistoryText(input, args, Date.now())),
-    }),
-    defineTool({
-      name: 'conversation_history_search',
-      description:
-        '在这个群的聊天记录里找包含某些字词的消息，结果按时间顺序列出。多个词用空格隔开，要求同时出现；可以限定时间段和发言人。只能查当前这个群。',
-      parameters: {
-        query: {
-          type: 'string',
-          required: true,
-          description: '要找的字词，用原文里可能出现的说法，比如名字、地名、数字；多个词用空格隔开。',
+    withPreparedToolArgs(
+      defineTool({
+        name: 'conversation_history_read',
+        description: '翻看这个群的聊天记录，从新往旧取，按时间顺序列出。可以限定时间段和发言人。只能看当前这个群。',
+        parameters: {
+          limit: { type: 'integer', description: `取多少条，1 到 100，默认 ${HISTORY_READ_DEFAULT_LIMIT}。` },
+          ...HISTORY_FILTER_PARAMETERS,
+          beforeOccurredAt: { type: 'integer', description: '继续往前看时，填上次结果末尾给出的值。' },
+          beforeSourceId: { type: 'string', description: '继续往前看时，填上次结果末尾给出的值。' },
         },
-        limit: { type: 'integer', description: `最多返回多少条，1 到 100，默认 ${HISTORY_SEARCH_DEFAULT_LIMIT}。` },
-        ...HISTORY_FILTER_PARAMETERS,
-        beforeOccurredAt: { type: 'integer', description: '继续往前找时，填上次结果末尾给出的值。' },
-        beforeSourceId: { type: 'string', description: '继续往前找时，填上次结果末尾给出的值。' },
-      },
-      output: {
-        schema: { type: 'string' },
-        render: (_arguments, value) => [{ type: 'text', text: value }],
-      },
-      execute: (args, exec) => {
-        const result = searchHistoryText(input, args, Date.now())
-        const { filter } = result
-        exec.agent?.session.append('nekro-nxt/memory', {
-          kind: 'history-search',
-          query: args.query,
-          hits: result.hits,
-          ...(filter.ownOnly ? { sender: '你' } : filter.sender === undefined ? {} : { sender: filter.sender }),
-          ...(filter.since === undefined ? {} : { since: filter.since }),
-          ...(filter.until === undefined ? {} : { until: filter.until }),
-        })
-        return Promise.resolve(result.text)
-      },
-    }),
+        output: {
+          schema: { type: 'string' },
+          render: (_arguments, value) => [{ type: 'text', text: value }],
+        },
+        execute: (args) => Promise.resolve(readHistoryText(input, args, Date.now())),
+      }),
+      prepareHistoryToolArgs,
+    ),
+    withPreparedToolArgs(
+      defineTool({
+        name: 'conversation_history_search',
+        description:
+          '在这个群的聊天记录里找包含某些字词的消息，结果按时间顺序列出。多个词用空格隔开，要求同时出现；可以限定时间段和发言人。只能查当前这个群。',
+        parameters: {
+          query: {
+            type: 'string',
+            required: true,
+            description: '要找的字词，用原文里可能出现的说法，比如名字、地名、数字；多个词用空格隔开。',
+          },
+          limit: { type: 'integer', description: `最多返回多少条，1 到 100，默认 ${HISTORY_SEARCH_DEFAULT_LIMIT}。` },
+          ...HISTORY_FILTER_PARAMETERS,
+          beforeOccurredAt: { type: 'integer', description: '继续往前找时，填上次结果末尾给出的值。' },
+          beforeSourceId: { type: 'string', description: '继续往前找时，填上次结果末尾给出的值。' },
+        },
+        output: {
+          schema: { type: 'string' },
+          render: (_arguments, value) => [{ type: 'text', text: value }],
+        },
+        execute: (args, exec) => {
+          const result = searchHistoryText(input, args, Date.now())
+          const { filter } = result
+          exec.agent?.session.append('nekro-nxt/memory', {
+            kind: 'history-search',
+            query: args.query,
+            hits: result.hits,
+            ...(filter.ownOnly ? { sender: '你' } : filter.sender === undefined ? {} : { sender: filter.sender }),
+            ...(filter.since === undefined ? {} : { since: filter.since }),
+            ...(filter.until === undefined ? {} : { until: filter.until }),
+          })
+          return Promise.resolve(result.text)
+        },
+      }),
+      prepareHistoryToolArgs,
+    ),
   ]
 }
 
@@ -2852,7 +3081,9 @@ class ImageInspectionError extends Error {
 
 const imageInspectionErrorCode = (error: unknown): string => {
   if (error instanceof ImageInspectionError) return error.code
-  if (error instanceof z.ZodError || error instanceof SyntaxError) return 'invalid-input'
+  if (error instanceof ToolArgsError || error instanceof z.ZodError || error instanceof SyntaxError) {
+    return 'invalid-input'
+  }
   if (error instanceof DOMException && error.name === 'AbortError') return 'cancelled'
   if (error instanceof Error && error.name === 'AbortError') return 'cancelled'
   return 'internal-error'
@@ -2920,7 +3151,98 @@ const parseDelegatedEvidence = (
   return parsed
 }
 
-const assetInspectImagesTool = (input: {
+const inspectionFocus = { type: 'string', description: '想重点检查的内容。' } as const
+const inspectionAsset = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { assetId: requiredString, focus: inspectionFocus },
+} as const
+const inspectionFile = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { path: requiredString, focus: inspectionFocus },
+} as const
+
+const INSPECTION_ITEM_KEYS = new Set(['assetId', 'path', 'focus'])
+const INSPECTION_OPTIONAL_TOP_KEYS = new Set(['question', 'detail'])
+
+// Single cleaner shared by execute and output.render (DSH passes the raw exec.arguments into output.render).
+const prepareInspectionImage = (item: unknown, index: number, allowPath: boolean): unknown => {
+  if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+    throw new ToolArgsError([
+      `images[${index}] 必须是对象。${allowPath ? '每张图片只填写 assetId 或 path 其中一个，可选 focus。' : '每张图片填写 assetId，可选 focus。'}`,
+    ])
+  }
+  const entries = Object.entries(item).filter(
+    ([key, value]) => !INSPECTION_ITEM_KEYS.has(key) || !isBlankPlaceholder(value),
+  )
+  const extra = entries.filter(([key]) => !INSPECTION_ITEM_KEYS.has(key)).map(([key]) => key)
+  if (extra.length > 0) {
+    throw new ToolArgsError([
+      `images[${index}] 多了未知字段 ${extra.join('、')}。${allowPath ? '只填写 assetId 或 path 其中一个，可选 focus。' : '只填写 assetId，可选 focus。'}`,
+    ])
+  }
+  const cleaned = Object.fromEntries(entries)
+  const hasAssetId = Object.hasOwn(cleaned, 'assetId')
+  const hasPath = Object.hasOwn(cleaned, 'path')
+  if (!allowPath && hasPath) {
+    throw new ToolArgsError([`images[${index}] 不能使用 path：当前智能体没有工作区。请只填写当前频道的 assetId。`])
+  }
+  if (hasAssetId && hasPath) {
+    throw new ToolArgsError([`images[${index}] 不能同时填写 assetId 和 path。每张图片只填其中一个，另一个省略。`])
+  }
+  if (!hasAssetId && !hasPath) {
+    throw new ToolArgsError([
+      allowPath ? `images[${index}] 缺少 assetId 或 path。每张图片请填写其中一个。` : `images[${index}] 缺少 assetId。`,
+    ])
+  }
+  if (hasAssetId && typeof cleaned['assetId'] !== 'string') {
+    throw new ToolArgsError([`images[${index}].assetId 必须是字符串。`])
+  }
+  if (hasPath && typeof cleaned['path'] !== 'string') {
+    throw new ToolArgsError([`images[${index}].path 必须是字符串。`])
+  }
+  if (Object.hasOwn(cleaned, 'focus') && typeof cleaned['focus'] !== 'string') {
+    throw new ToolArgsError([`images[${index}].focus 必须是字符串。`])
+  }
+  return cleaned
+}
+
+const prepareInspectionArgs = (args: unknown, allowPath: boolean): unknown => {
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) return args
+  return Object.fromEntries(
+    Object.entries(args)
+      .filter(([key, value]) => !INSPECTION_OPTIONAL_TOP_KEYS.has(key) || !isBlankPlaceholder(value))
+      .map(([key, value]) => [
+        key,
+        key === 'images' && Array.isArray(value)
+          ? value.map((item, index) => prepareInspectionImage(item, index, allowPath))
+          : value,
+      ]),
+  )
+}
+
+const formatInspectionInputError = (error: z.ZodError): ToolArgsError => {
+  const issues = error.issues.map((issue) => {
+    const pathText = issue.path
+      .map((segment, index) =>
+        typeof segment === 'number' ? `[${segment}]` : index === 0 ? String(segment) : `.${String(segment)}`,
+      )
+      .join('')
+    if (pathText === 'images' && issue.code === 'too_small') return 'images 至少需要 1 张图片。'
+    if (pathText === 'images' && issue.code === 'too_big') return 'images 一次最多查看 20 张图片。'
+    if (pathText === 'question' && issue.code === 'too_big') return 'question 最多 4000 字。'
+    if (pathText.endsWith('.focus') && issue.code === 'too_big') return `${pathText} 最多 1000 字。`
+    if (pathText.endsWith('.assetId') && issue.code === 'invalid_format') {
+      return `${pathText} 格式无效，请填写频道里出现的 ast_ 资源编号。`
+    }
+    if (pathText.endsWith('.path') && issue.code === 'too_big') return `${pathText} 路径过长（最多 1000 字）。`
+    return pathText === '' ? issue.message : `${pathText}：${issue.message}`
+  })
+  return new ToolArgsError(issues.length > 0 ? issues : ['图片查看参数无效。'])
+}
+
+export const assetInspectImagesTool = (input: {
   readonly channelId: ChannelId
   readonly assets: AssetAccessRepository
   readonly assetService: AssetService
@@ -2936,26 +3258,18 @@ const assetInspectImagesTool = (input: {
     readonly reasoningEffort?: string
     readonly maxTokens: number
   }
-}) =>
-  defineTool({
+}) => {
+  const tool = defineTool({
     name: 'asset_inspect_images',
     description:
       input.workspace === undefined
         ? '批量查看当前频道有权访问的图片。一次提交相关图片，可用 question 指定整批问题、用 focus 指定逐图关注点；单图也必须使用数组。'
-        : '批量查看图片：当前频道里的图片用 assetId，你工作区里的图片文件用 path（只是看，不会放进频道，适合发出去之前先检查自己生成的图）。一次提交相关图片，可用 question 指定整批问题、用 focus 指定逐图关注点；单图也必须使用数组。',
+        : '批量查看图片：当前频道里的图片用 assetId，你工作区里的图片文件用 path，每项只传其中一个，另一个省略。预览不会发到频道。一次提交相关图片，可用 question 指定整批问题、用 focus 指定逐图关注点；单图也必须使用数组。',
     parameters: {
       images: {
         type: 'array',
         required: true,
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          properties: {
-            assetId: { type: 'string' },
-            ...(input.workspace === undefined ? {} : { path: { type: 'string' } }),
-            focus: { type: 'string' },
-          },
-        },
+        items: input.workspace === undefined ? inspectionAsset : { oneOf: [inspectionAsset, inspectionFile] },
       },
       question: { type: 'string' },
       detail: { type: 'string', enum: ['low', 'auto', 'high'] },
@@ -2970,7 +3284,7 @@ const assetInspectImagesTool = (input: {
         const parsedArgs = z
           .object({ images: z.array(ImageInspectionItemSchema), question: z.string().optional() })
           .passthrough()
-          .parse(args)
+          .parse(prepareInspectionArgs(args, input.workspace !== undefined))
         const blocks: ContentBlock[] = [
           {
             type: 'text',
@@ -3006,7 +3320,9 @@ const assetInspectImagesTool = (input: {
         contentDigests: [],
       }
       try {
-        const parsed = ImageInspectionInputSchema.parse(args)
+        const parsedResult = ImageInspectionInputSchema.safeParse(args)
+        if (!parsedResult.success) throw formatInspectionInputError(parsedResult.error)
+        const parsed = parsedResult.data
         if (parsed.question !== undefined) baseAudit.questionSummary = parsed.question.slice(0, 160)
         const detail = parsed.detail ?? input.defaultDetail
         exec.signal.throwIfAborted()
@@ -3016,7 +3332,7 @@ const assetInspectImagesTool = (input: {
           let asset: AssetRecord | undefined
           if (item.path !== undefined) {
             if (input.workspace === undefined) {
-              throw new ImageInspectionError('asset-forbidden', '你没有工作区，不能按路径查看图片。')
+              throw new ImageInspectionError('asset-forbidden', '当前智能体没有工作区，不能按 path 查看图片。')
             }
             try {
               asset = (
@@ -3027,7 +3343,11 @@ const assetInspectImagesTool = (input: {
                 })
               ).asset
             } catch (cause) {
-              throw new ImageInspectionError('asset-missing', cause instanceof Error ? cause.message : String(cause))
+              const code =
+                cause instanceof WorkspaceFileError && cause.code === 'outside-workspace'
+                  ? 'asset-forbidden'
+                  : 'asset-missing'
+              throw new ImageInspectionError(code, cause instanceof Error ? cause.message : String(cause))
             }
           } else {
             const assetId = item.assetId!
@@ -3041,8 +3361,18 @@ const assetInspectImagesTool = (input: {
           }
           baseAudit.assetIds.push(asset.id)
           baseAudit.contentDigests.push(asset.contentDigest)
+          const label = item.path ?? item.assetId ?? asset.id
           if (!asset.mediaType.startsWith('image/')) {
-            throw new ImageInspectionError('asset-not-image', `Asset ${item.assetId} 不是图片。`)
+            throw new ImageInspectionError(
+              'asset-not-image',
+              `图片 ${index + 1}（${label}）不是图片，当前类型为 ${asset.mediaType}。`,
+            )
+          }
+          if (!DshImageMediaTypeSchema.safeParse(asset.mediaType).success) {
+            throw new ImageInspectionError(
+              'asset-not-image',
+              `图片 ${index + 1}（${label}）格式为 ${asset.mediaType}，只支持 PNG、JPEG、WebP、GIF。`,
+            )
           }
           let attachment: ImageAttachmentRef
           try {
@@ -3050,7 +3380,8 @@ const assetInspectImagesTool = (input: {
             await input.attachments.readImage(attachment, exec.signal)
           } catch (cause) {
             if (exec.signal.aborted) throw cause
-            throw new ImageInspectionError('attachment-unreadable', `图片 ${index + 1} 的附件不可读取。`)
+            const reason = cause instanceof Error && cause.message.trim() !== '' ? `：${cause.message}` : '。'
+            throw new ImageInspectionError('attachment-unreadable', `图片 ${index + 1}（${label}）无法读取${reason}`)
           }
           const duplicateOf = firstByDigest.get(asset.contentDigest)
           if (duplicateOf === undefined) firstByDigest.set(asset.contentDigest, index)
@@ -3244,6 +3575,17 @@ const assetInspectImagesTool = (input: {
       }
     },
   })
+  return withPreparedToolArgs(tool, (args) => prepareInspectionArgs(args, input.workspace !== undefined))
+}
+
+// Upstream @deepseek-ai/dsh-tool-fs 0.2.1-alpha.2 registers read_image inside ctx.inject(['attachments'], ...),
+// whose nested fiber omits fs and workingDirectory and fails under isolated capability contexts.
+const WorkspaceFsTool = {
+  ...FsTool,
+  apply(ctx: Context, config: FsTool.Config): void {
+    FsTool.apply(ctx.extend({ fs: ctx.fs, workingDirectory: ctx.workingDirectory }), config)
+  },
+}
 
 export async function mountDevelopmentCapabilities(
   agentContext: Context,
@@ -3279,7 +3621,7 @@ export async function mountDevelopmentCapabilities(
   await capabilityContext.plugin(WorkingDirectoryService, { defaultDirectory: workspaceRoot })
   if (fileTools) {
     await capabilityContext.plugin(FsObservationPolicy)
-    await capabilityContext.plugin(FsTool, {})
+    await capabilityContext.plugin(WorkspaceFsTool, {})
   }
   if (fileTools && !developmentShell) {
     // Without commands the agent still moves, deletes, searches and unzips; with them its shell does all of this.

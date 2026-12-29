@@ -1,4 +1,5 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { omitOptionalPlaceholders, withPreparedToolArgs } from './tool-arg-placeholders.js'
 import {
   CommunityExtensionDetailSchema,
   CommunityExtensionSortSchema,
@@ -284,41 +285,44 @@ export const communityBrowseTools = (port: () => CommunityBrowsePort | undefined
     return found
   }
   return [
-    defineTool({
-      name: COMMUNITY_SEARCH_TOOL,
-      description: `在 NekroNXT 社区里找扩展。每个结果有编号、名称、简介、发布者、最新发布号（latest）、审查结论、评分，以及这台机器是否已安装（installed）、能否更新（updatable）。看某个扩展的版本、权限和审查详情用 ${COMMUNITY_EXTENSION_TOOL}。`,
-      parameters: {
-        query: { type: 'string', description: '关键词；不写时按排序列出全部。' },
-        provides: {
-          type: 'string',
-          enum: ['agent', 'page', 'adapter', 'mcp'],
-          description: '只看提供这类能力的：agent 智能体工具，page 页面，adapter 平台适配，mcp MCP 服务。',
+    withPreparedToolArgs(
+      defineTool({
+        name: COMMUNITY_SEARCH_TOOL,
+        description: `在 NekroNXT 社区里找扩展。每个结果有编号、名称、简介、发布者、最新发布号（latest）、审查结论、评分，以及这台机器是否已安装（installed）、能否更新（updatable）。看某个扩展的版本、权限和审查详情用 ${COMMUNITY_EXTENSION_TOOL}。`,
+        parameters: {
+          query: { type: 'string', description: '关键词；不写时按排序列出全部。' },
+          provides: {
+            type: 'string',
+            enum: ['agent', 'page', 'adapter', 'mcp'],
+            description: '只看提供这类能力的：agent 智能体工具，page 页面，adapter 平台适配，mcp MCP 服务。',
+          },
+          sort: {
+            type: 'string',
+            enum: ['updated', 'score', 'downloads', 'newest'],
+            description: 'updated 最近更新（默认），score 综合评分，downloads 下载最多，newest 最新上架。',
+          },
+          cursor: { type: 'string', description: '上一页结果里的 nextCursor，用来看下一页。' },
         },
-        sort: {
-          type: 'string',
-          enum: ['updated', 'score', 'downloads', 'newest'],
-          description: 'updated 最近更新（默认），score 综合评分，downloads 下载最多，newest 最新上架。',
-        },
-        cursor: { type: 'string', description: '上一页结果里的 nextCursor，用来看下一页。' },
-      },
-      output: { schema: { type: 'json' }, render: renderJson },
-      execute(args) {
-        const input = z
-          .object({
-            query: z.string().trim().max(200).optional(),
-            provides: z.enum(['agent', 'page', 'adapter', 'mcp']).optional(),
-            sort: CommunityExtensionSortSchema.optional(),
-            cursor: z.string().max(500).optional(),
+        output: { schema: { type: 'json' }, render: renderJson },
+        execute(args) {
+          const input = z
+            .object({
+              query: z.string().trim().max(200).optional(),
+              provides: z.enum(['agent', 'page', 'adapter', 'mcp']).optional(),
+              sort: CommunityExtensionSortSchema.optional(),
+              cursor: z.string().max(500).optional(),
+            })
+            .parse(args)
+          return requirePort().search({
+            ...(input.query === undefined || input.query === '' ? {} : { query: input.query }),
+            ...(input.provides === undefined ? {} : { provides: input.provides }),
+            ...(input.sort === undefined ? {} : { sort: input.sort }),
+            ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
           })
-          .parse(args)
-        return requirePort().search({
-          ...(input.query === undefined || input.query === '' ? {} : { query: input.query }),
-          ...(input.provides === undefined ? {} : { provides: input.provides }),
-          ...(input.sort === undefined ? {} : { sort: input.sort }),
-          ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-        })
-      },
-    }),
+        },
+      }),
+      (args) => omitOptionalPlaceholders(args, { blankKeys: ['query', 'provides', 'sort', 'cursor'] }),
+    ),
     defineTool({
       name: COMMUNITY_EXTENSION_TOOL,
       description:

@@ -5,6 +5,7 @@ import type { AgentModelSelection, SubConversationModelPolicy } from '@nekro-nxt
 import { z } from 'zod'
 import type { SubConversationManager, SubConversationStore } from './sub-conversations.js'
 import type { SubConversationRecord } from '@nekro-nxt/storage-sqlite'
+import { omitOptionalPlaceholders, withPreparedToolArgs } from './tool-arg-placeholders.js'
 
 /** Only the channel conversation opens, lists and removes sub-conversations; a sub-conversation reports and ends. */
 export const PARENT_ONLY_CONVERSATION_TOOLS = ['conversation_open', 'conversation_delete', 'conversation_list'] as const
@@ -116,88 +117,97 @@ export const subConversationTools = (
     readonly isAvailable: (model: AgentModelSelection) => Promise<boolean>
   },
 ) => [
-  defineTool({
-    name: 'conversation_open',
-    description:
-      '开一个子对话，把一件需要单独处理的事交给它：它有自己的上下文，不占用这里的对话，也不能在频道里发言。它每次回复都会送回这里。事情办完后用 conversation_close 结束它。',
-    parameters: {
-      title: { type: 'string', required: true, description: '这件事的简短名称，显示在频道下面，最多 60 字。' },
-      task: { type: 'string', required: true, description: '交给它的完整说明：要做什么、已知什么、做完交回什么。' },
-      ...modelParameter(models.policy),
-    },
-    output: {
-      ...idOutput,
-      render: (_arguments, value) => {
-        const result = z.object({ id: z.string(), title: z.string() }).parse(value)
-        return [{ type: 'text', text: `已开子对话「${result.title}」（${result.id}），它的回复会送回这里。` }]
+  withPreparedToolArgs(
+    defineTool({
+      name: 'conversation_open',
+      description:
+        '开一个子对话，把一件需要单独处理的事交给它：它有自己的上下文，不占用这里的对话，也不能在频道里发言。它每次回复都会送回这里。事情办完后用 conversation_close 结束它。',
+      parameters: {
+        title: { type: 'string', required: true, description: '这件事的简短名称，显示在频道下面，最多 60 字。' },
+        task: { type: 'string', required: true, description: '交给它的完整说明：要做什么、已知什么、做完交回什么。' },
+        ...modelParameter(models.policy),
       },
-    },
-    execute: async (args, exec) => {
-      const parsed = OpenSchema.parse(args)
-      const model = resolveSubConversationModel(models.policy, parsed.model)
-      if (model !== undefined && !(await models.isAvailable(model))) {
-        throw new Error(
-          `子对话模型「${parsed.model ?? models.policy.default}」现在不可用，请换一个，或请管理员检查模型设置。`,
-        )
-      }
-      const record = await manager.open({
-        parent: requireAgent(exec),
-        title: parsed.title,
-        task: parsed.task,
-        ...(model === undefined ? { inheritedModel: models.main } : { model }),
-      })
-      return { id: record.id, title: record.title }
-    },
-  }),
-  defineTool({
-    name: 'conversation_send',
-    description: '给子对话补充说明或追问；在子对话里使用时，不填 conversation，内容送回开它的频道对话。',
-    parameters: {
-      conversation: { type: 'string', description: '子对话 ID（cnv_…）；在子对话里使用时留空。' },
-      text: { type: 'string', required: true, description: '要说的内容。' },
-    },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: { sent: { type: 'boolean', required: true } },
+      output: {
+        ...idOutput,
+        render: (_arguments, value) => {
+          const result = z.object({ id: z.string(), title: z.string() }).parse(value)
+          return [{ type: 'text', text: `已开子对话「${result.title}」（${result.id}），它的回复会送回这里。` }]
+        },
       },
-      render: () => [{ type: 'text', text: '已送达。' }],
-    },
-    execute: async (args, exec) => {
-      const parsed = SendSchema.parse(args)
-      const agent = requireAgent(exec)
-      const conversation = parsed.conversation ?? store.getSubConversationBySession(agent.id)?.id
-      if (conversation === undefined) throw new Error('请填写要发给哪个子对话（cnv_…）。')
-      await manager.send({ sender: agent, conversationId: conversation, text: parsed.text })
-      return { sent: true }
-    },
-  }),
-  defineTool({
-    name: 'conversation_close',
-    description:
-      '结束一个子对话，并写下它的结论。在子对话里使用时，不填 conversation，结束的是它自己。结束后记录还能查看，但不能再发消息。',
-    parameters: {
-      conversation: { type: 'string', description: '子对话 ID（cnv_…）；在子对话里使用时留空。' },
-      summary: { type: 'string', description: '这件事的结论，最多 4000 字。' },
-    },
-    output: {
-      ...idOutput,
-      render: (_arguments, value) => {
-        const result = z.object({ id: z.string(), title: z.string() }).parse(value)
-        return [{ type: 'text', text: `子对话「${result.title}」已结束。` }]
+      execute: async (args, exec) => {
+        const parsed = OpenSchema.parse(args)
+        const model = resolveSubConversationModel(models.policy, parsed.model)
+        if (model !== undefined && !(await models.isAvailable(model))) {
+          throw new Error(
+            `子对话模型「${parsed.model ?? models.policy.default}」现在不可用，请换一个，或请管理员检查模型设置。`,
+          )
+        }
+        const record = await manager.open({
+          parent: requireAgent(exec),
+          title: parsed.title,
+          task: parsed.task,
+          ...(model === undefined ? { inheritedModel: models.main } : { model }),
+        })
+        return { id: record.id, title: record.title }
       },
-    },
-    execute: async (args, exec) => {
-      const parsed = CloseSchema.parse(args)
-      const record = await manager.closeByAgent({
-        caller: requireAgent(exec),
-        ...(parsed.conversation === undefined ? {} : { conversationId: parsed.conversation }),
-        ...(parsed.summary === undefined ? {} : { summary: parsed.summary }),
-      })
-      return { id: record.id, title: record.title }
-    },
-  }),
+    }),
+    (args) => omitOptionalPlaceholders(args, { blankKeys: ['model'] }),
+  ),
+  withPreparedToolArgs(
+    defineTool({
+      name: 'conversation_send',
+      description: '给子对话补充说明或追问；在子对话里使用时，不填 conversation，内容送回开它的频道对话。',
+      parameters: {
+        conversation: { type: 'string', description: '子对话 ID（cnv_…）；在子对话里使用时留空。' },
+        text: { type: 'string', required: true, description: '要说的内容。' },
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: { sent: { type: 'boolean', required: true } },
+        },
+        render: () => [{ type: 'text', text: '已送达。' }],
+      },
+      execute: async (args, exec) => {
+        const parsed = SendSchema.parse(args)
+        const agent = requireAgent(exec)
+        const conversation = parsed.conversation ?? store.getSubConversationBySession(agent.id)?.id
+        if (conversation === undefined) throw new Error('请填写要发给哪个子对话（cnv_…）。')
+        await manager.send({ sender: agent, conversationId: conversation, text: parsed.text })
+        return { sent: true }
+      },
+    }),
+    (args) => omitOptionalPlaceholders(args, { blankKeys: ['conversation'] }),
+  ),
+  withPreparedToolArgs(
+    defineTool({
+      name: 'conversation_close',
+      description:
+        '结束一个子对话，并写下它的结论。在子对话里使用时，不填 conversation，结束的是它自己。结束后记录还能查看，但不能再发消息。',
+      parameters: {
+        conversation: { type: 'string', description: '子对话 ID（cnv_…）；在子对话里使用时留空。' },
+        summary: { type: 'string', description: '这件事的结论，最多 4000 字。' },
+      },
+      output: {
+        ...idOutput,
+        render: (_arguments, value) => {
+          const result = z.object({ id: z.string(), title: z.string() }).parse(value)
+          return [{ type: 'text', text: `子对话「${result.title}」已结束。` }]
+        },
+      },
+      execute: async (args, exec) => {
+        const parsed = CloseSchema.parse(args)
+        const record = await manager.closeByAgent({
+          caller: requireAgent(exec),
+          ...(parsed.conversation === undefined ? {} : { conversationId: parsed.conversation }),
+          ...(parsed.summary === undefined ? {} : { summary: parsed.summary }),
+        })
+        return { id: record.id, title: record.title }
+      },
+    }),
+    (args) => omitOptionalPlaceholders(args, { blankKeys: ['conversation'], nullOnlyKeys: ['summary'] }),
+  ),
   defineTool({
     name: 'conversation_delete',
     description: '销毁一个已经结束、由你开的子对话，连同它的记录一起删除；不销毁的会在设置的保留时间后自动清理。',
