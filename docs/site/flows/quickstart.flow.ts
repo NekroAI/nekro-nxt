@@ -9,7 +9,7 @@ test('quickstart', async ({ page, docs }) => {
   await docs.shot('quickstart-welcome')
 
   await page.getByRole('link', { name: '设置' }).click()
-  await page.getByRole('link', { name: '模型', exact: true }).click()
+  await page.getByRole('link', { name: '运行引擎', exact: true }).click()
   await page.getByText('DeepSeek', { exact: true }).first().click()
   await page.getByLabel('API 密钥', { exact: true }).fill('sk-docs-example')
   await docs.shot('quickstart-model-key', [
