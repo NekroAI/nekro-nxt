@@ -1,3 +1,4 @@
+import type { CommandEngine } from '../src/commands/usage.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CoreService } from '@nekro-nxt/core'
 import { openMigratedCoreDatabase, SqliteCoreRepository } from '@nekro-nxt/storage-sqlite'
@@ -24,6 +25,7 @@ async function setup(
   bareCommands = true,
   observer?: CommandObserver,
   compactionThreshold?: CompactionThresholdPort,
+  engine?: CommandEngine,
 ) {
   const database = await openMigratedCoreDatabase(':memory:')
   const repository = new SqliteCoreRepository(database)
@@ -34,7 +36,7 @@ async function setup(
   const agent = core.createAgent({
     displayName: '示例智能体',
     persona: '',
-    model: { provider: 'fixture', model: 'fixture' },
+    model: { provider: engine ? 'nxt:acp:antigravity' : 'fixture', model: 'fixture' },
   })
   const connection = core.createConnection({ adapterKey: 'fake', config: {} })
   const channel = core.createChannel({ connectionId: connection.id, platformChannelId: 'group-one', kind: 'group' })
@@ -106,6 +108,7 @@ async function setup(
     channels: () => runtime,
     extensions: () => extensions,
     running: () => running,
+    ...(engine ? { engine } : {}),
     botMemberId: () => bot.member.id,
     now,
     ...(observer === undefined ? {} : { observer }),
@@ -158,6 +161,46 @@ async function setup(
   }
 }
 describe('unified commands', () => {
+  it('gates shared quota, runs while paused and keeps account details and commands away from the model', async () => {
+    const quota = vi.fn(() =>
+      Promise.resolve({
+        checkedAt: Date.now(),
+        stale: false,
+        quotas: [
+          { group: '星图', name: '每周额度', remaining: 0.746, reset: '2030-01-01T00:00:00Z' },
+          { group: 'private@example.invalid', name: '每日额度', remaining: 0, reset: '' },
+        ],
+      }),
+    )
+    const f = await setup(false, true, undefined, undefined, {
+      quota,
+      fallback: () => undefined,
+      occupancy: () => undefined,
+      compacting: () => false,
+    })
+    await f.inbound('/usage')
+    await f.commands.idle()
+    expect(quota).not.toHaveBeenCalled()
+    f.commands.grant(f.channel.id, f.member.identity.id, true)
+    await f.inbound('/pause')
+    await f.inbound('/usage')
+    await f.commands.idle()
+    const text = JSON.stringify(f.adapter.deliveries.at(-1))
+    expect(text).toContain('74.6%')
+    expect(text).toContain('重置')
+    expect(text).not.toContain('private')
+    expect(quota).toHaveBeenCalledTimes(1)
+    await f.inbound('/status')
+    await f.commands.idle()
+    expect(JSON.stringify(f.adapter.deliveries.at(-1))).toContain('Antigravity')
+    expect(f.createSession).not.toHaveBeenCalled()
+  })
+  it('reports unsupported quota without starting a conversation', async () => {
+    const f = await setup()
+    const result = await f.commands.executeWeb(f.channel.id, '/usage', 'quota', 'local')
+    expect(JSON.stringify(result.replies)).toContain('暂不支持')
+    expect(f.createSession).not.toHaveBeenCalled()
+  })
   it('commits the next message on a sequential connection while a command handler is waiting', async () => {
     const f = await setup()
     const entered = deferred()

@@ -258,6 +258,25 @@ it('routes an agent through the real server, an internal channel and a group ada
       const again = await switchTo(model)
       expect(again.dshSessionId).toMatch(/^acp-/)
       expect(again.dshSessionId).not.toBe(id)
+      expect(runtime.repository.getEpisodeHandoffTo(again.id)?.model).toBe('channel-excerpt')
+      expect(runtime.repository.getEpisodeHandoffTo(native.id)?.summary).toContain('已记录')
+      const policy = async (engineHandoff: string) => {
+        const response = await fetch(origin + '/api/settings/compaction', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ engineHandoff, timeoutSeconds: 15, newSessionModel: { mode: 'main' } }),
+        })
+        expect(response.status).toBe(200)
+      }
+      await policy('fresh')
+      const cleared = await switchTo({ provider: 'native-fixture', model: 'native' })
+      expect(runtime.repository.getEpisodeHandoffTo(cleared.id)).toMatchObject({ model: 'fresh', recentEventIds: [] })
+      await policy('summary')
+      const summarized = await switchTo(model)
+      expect(runtime.repository.getEpisodeHandoffTo(summarized.id)).toMatchObject({
+        model: 'native',
+        summary: '交接完成',
+      })
       expect(requests).toBe(2)
     } finally {
       api.dispose()

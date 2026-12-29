@@ -82,7 +82,7 @@ export const modelProviderAccessList = async (runtime: NekroRuntime): Promise<Mo
   } catch {
     return []
   }
-  // The catalog lists every provider DSH knows; only those configured in 设置 → 模型 can be opened.
+  // The catalog lists every provider DSH knows; only those configured in 设置 → 运行引擎 → DSH can be opened.
   return providers
     .filter((provider) => provider.configured)
     .map((provider) => ({

@@ -15,6 +15,7 @@ export const DOCS_ROUTES: readonly (readonly [route: string, page: string])[] = 
   ['/settings/dsh', 'extensions/dsh-plugins'],
   ['/settings/feedback', 'troubleshooting/report'],
   ['/settings/logs', 'ops/logs'],
+  ['/settings/messages', 'channels/response'],
   ['/settings/models', 'models/providers'],
   ['/settings/notifications', 'ops/notifications'],
   ['/settings/storage', 'ops/storage'],

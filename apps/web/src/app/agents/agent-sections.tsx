@@ -282,7 +282,7 @@ export function ModelSection({
             >
               <CompactionModelField
                 label="开新会话时压缩"
-                followLabel="跟随默认（设置 → 聊天）"
+                followLabel="跟随默认（设置 → 会话与上下文）"
                 value={draft.compaction.newSession.mode === 'custom' ? draft.compaction.newSession.model : undefined}
                 onChange={(chosen) =>
                   update((current) => ({

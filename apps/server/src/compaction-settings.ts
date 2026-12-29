@@ -23,6 +23,7 @@ export const writeCompactionSettings = (
   const stored: JsonValue = {
     idleThresholdPercent: parsed.idleThresholdPercent,
     timeoutSeconds: parsed.timeoutSeconds,
+    ...(parsed.engineHandoff ? { engineHandoff: parsed.engineHandoff } : {}),
     newSessionModel:
       model.mode === 'main'
         ? { mode: 'main' }

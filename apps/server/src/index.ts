@@ -196,6 +196,7 @@ import {
   promptDocumentPlainText,
   type PromptDocumentV1,
   type PromptSegment,
+  ANTIGRAVITY_ENGINE,
   DEFAULT_COMPACTION_SETTINGS,
   type CompactionSettings,
   type ExtensionLayeredConfig,
@@ -234,7 +235,7 @@ import {
 } from '@nekro-nxt/extension-sdk'
 import type { DshPluginRepository } from '@nekro-nxt/storage-sqlite'
 import { Buffer } from 'node:buffer'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { CONVERSATION_SCRIPT_PROVIDER, ConversationScriptModel } from './sub-conversation-script.js'
 import { PARENT_ONLY_CONVERSATION_TOOLS, subConversationTools } from './sub-conversation-tools.js'
 import {
@@ -3454,7 +3455,10 @@ export class DshHostRuntime implements AgentSessionDriver {
   readonly #subscriptions: SubscriptionLogins | undefined
   readonly #compaction: DshHostRuntimeOptions['compaction']
   /** Channels waiting for a new-session compaction summary, with when they started. */
-  readonly #newSessionCompactions = new Map<string, number>()
+  readonly #newSessionCompactions = new Map<
+    string,
+    { startedAt: number; wait: { id: string; model: string; deadline: number }; controller: AbortController }
+  >()
   /** Channels running a compaction someone started by hand, with when they started; it spans the whole reset. */
   readonly #manualCompactions = new Map<string, number>()
   /** The last hand-started compaction that failed on each channel, until the next one starts. */
@@ -5547,10 +5551,21 @@ export class DshHostRuntime implements AgentSessionDriver {
   ): Promise<{ readonly summary: string; readonly provider: string; readonly model: string }> {
     this.#assertActive()
     const channelId = input.episode.channelId
-    this.#newSessionCompactions.set(channelId, Date.now())
+    const configured = this.#compactionModel('newSession', input.revision)
+    // A destination ACP model is not a DSH provider. Inherit the outgoing DSH model in that case.
+    const target = configured.provider === ANTIGRAVITY_ENGINE ? input.revision.model : configured
+    if (target.provider === ANTIGRAVITY_ENGINE) throw new Error('请指定可用于压缩的 DSH 模型。')
+    const timeoutMs = (this.#compaction?.settings().timeoutSeconds ?? DEFAULT_COMPACTION_SETTINGS.timeoutSeconds) * 1000
+    const startedAt = Date.now()
+    const controller = new AbortController()
+    this.#newSessionCompactions.set(channelId, {
+      startedAt,
+      controller,
+      wait: { id: randomUUID(), model: target.model, deadline: startedAt + timeoutMs },
+    })
     this.#runtimeProjection.touchChannel(channelId)
     try {
-      return await this.#writeNewSessionSummary(input)
+      return await this.#writeNewSessionSummary(input, target, controller, timeoutMs)
     } finally {
       this.#newSessionCompactions.delete(channelId)
       this.#runtimeProjection.touchChannel(channelId)
@@ -5559,7 +5574,18 @@ export class DshHostRuntime implements AgentSessionDriver {
 
   /** When the channel started waiting for a new-session compaction summary, while it waits. */
   newSessionCompactionStartedAt(channelId: string): number | undefined {
-    return this.#manualCompactions.get(channelId) ?? this.#newSessionCompactions.get(channelId)
+    return this.#manualCompactions.get(channelId) ?? this.#newSessionCompactions.get(channelId)?.startedAt
+  }
+
+  handoffWait(channelId: string) {
+    return this.#newSessionCompactions.get(channelId)?.wait
+  }
+
+  skipHandoffSummary(channelId: string, id: string) {
+    const entry = this.#newSessionCompactions.get(channelId)
+    if (!entry || entry.wait.id !== id || entry.controller.signal.aborted) return false
+    entry.controller.abort()
+    return true
   }
 
   /**
@@ -5820,10 +5846,10 @@ export class DshHostRuntime implements AgentSessionDriver {
 
   async #writeNewSessionSummary(
     input: Parameters<AgentSessionDriver['createHandoffSummary']>[0],
+    target: AgentRevisionRecord['model'],
+    deadline: AbortController,
+    timeoutMs: number,
   ): Promise<{ readonly summary: string; readonly provider: string; readonly model: string }> {
-    const target = this.#compactionModel('newSession', input.revision)
-    const timeoutMs = (this.#compaction?.settings().timeoutSeconds ?? DEFAULT_COMPACTION_SETTINGS.timeoutSeconds) * 1000
-    const deadline = new AbortController()
     const timer = setTimeout(() => deadline.abort(), timeoutMs)
     timer.unref?.()
     // The source is durable Episode history, so reset can summarize after the
@@ -5886,7 +5912,11 @@ export class DshHostRuntime implements AgentSessionDriver {
       // Waits for the summary or the deadline, whichever comes first, even if the request ignores the abort.
       await Promise.race([
         writing,
-        new Promise<void>((resolve) => deadline.signal.addEventListener('abort', () => resolve(), { once: true })),
+        new Promise<void>((resolve) =>
+          deadline.signal.aborted
+            ? resolve()
+            : deadline.signal.addEventListener('abort', () => resolve(), { once: true }),
+        ),
       ])
       summary = completed && !deadline.signal.aborted ? summary.trim() : ''
       if (summary.length === 0) {

@@ -1,3 +1,4 @@
+import type { ChannelRuntimeProjection } from '@nekro-nxt/contracts'
 import {
   AlarmClock,
   Hourglass,
@@ -18,7 +19,7 @@ import { workspaceApi } from '../../host-api-client.js'
 import { memo, useEffect, useState } from 'react'
 import { MessageContent, resolveMessageSide } from './message-content.js'
 import type { AgentSummary, ChannelSummary, ConversationMessage } from '../../product-runtime.js'
-import { AgentAvatar, Button, Chip, Pressable, ShimmerText, Spinner, cssVars } from '../../ui-kit/index.js'
+import { AgentAvatar, Button, Chip, Pressable, ShimmerText, Spinner, cssVars, toast } from '../../ui-kit/index.js'
 import { MemberAvatar } from '../../ui-kit/avatar.js'
 import { agentAccent, agentHue } from '../model/identity.js'
 import styles from './channels.module.css'
@@ -284,12 +285,13 @@ function OutboundNote({ processing }: { readonly processing: NonNullable<Convers
   )
 }
 
-function Elapsed({ since }: { readonly since: number }) {
+function Elapsed({ since, deadline }: { readonly since: number; deadline?: number | undefined }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [])
+  if (deadline) return <>剩余 {Math.max(0, Math.ceil((deadline - now) / 1000))} 秒</>
   return <>{Math.max(0, Math.round((now - since) / 1000))}s</>
 }
 
@@ -515,11 +517,24 @@ export function CompactionRow({
   agent,
   kind,
   startedAt,
-}: {
+  wait,
+  channelId,
+}: NonNullable<ChannelRuntimeProjection['compaction']> & {
   readonly agent: AgentSummary | undefined
-  readonly kind: 'in-session' | 'new-session'
-  readonly startedAt: number
+  readonly channelId: string
 }) {
+  const [skipping, setSkipping] = useState(false)
+  async function skip() {
+    if (!wait || skipping) return
+    setSkipping(true)
+    try {
+      const result = await workspaceApi.skipHandoffSummary(channelId, wait.id)
+      if (!result.skipped) toast('这次摘要已经结束。')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '跳过失败，请重试。', { tone: 'bad' })
+      setSkipping(false)
+    }
+  }
   return (
     <div
       className={[styles.turn, styles.turnRunning].join(' ')}
@@ -528,11 +543,20 @@ export function CompactionRow({
       <div className={styles.turnHead}>
         <b>{agent?.name ?? '智能体'}</b>
         <span className={styles.turnTrigger}>
-          {kind === 'new-session' ? '正在压缩上一段对话，完成后开始新会话' : '正在压缩更早的对话'}
+          {wait
+            ? '正在压缩 · ' + wait.model
+            : kind === 'new-session'
+              ? '正在压缩上一段对话，完成后开始新会话'
+              : '正在压缩更早的对话'}
         </span>
         <Chip tone="accent" icon={<Spinner />}>
-          <Elapsed since={startedAt} />
+          <Elapsed since={startedAt} deadline={wait?.deadline} />
         </Chip>
+        {wait && (
+          <Button size="small" className={styles.turnStop} busy={skipping} onClick={() => void skip()}>
+            跳过并继续
+          </Button>
+        )}
       </div>
     </div>
   )

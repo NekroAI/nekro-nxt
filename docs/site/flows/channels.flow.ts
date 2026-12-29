@@ -52,7 +52,7 @@ test('channels', async ({ page, request, docs }) => {
     await expect(page.getByRole('textbox', { name: '别名', exact: true })).toBeVisible()
     await docs.see()
 
-    await page.goto('/settings/chat')
+    await page.goto('/settings/messages')
     await docs.shot('channels-pacing', [text('连发间隔'), page.getByRole('radio', { name: '长' })])
 
     await page.goto('/settings/administrators')

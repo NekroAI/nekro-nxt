@@ -785,6 +785,7 @@ export function registerWorkspaceRoutes({
       }
       const messageMatch = /^\/api\/channels\/([^/]+)\/messages$/.exec(url.pathname)
       const nameMatch = /^\/api\/channels\/([^/]+)\/display-name$/.exec(url.pathname)
+      const skipMatch = /^\/api\/channels\/([^/]+)\/skip-handoff$/u.exec(url.pathname)
       const runtimeMatch = /^\/api\/channels\/([^/]+)\/runtime$/.exec(url.pathname)
       const toolCallMatch = /^\/api\/channels\/([^/]+)\/runtime\/tools\/([^/]+)$/.exec(url.pathname)
       const runtimeContextMatch = /^\/api\/channels\/([^/]+)\/runtime\/context$/.exec(url.pathname)
@@ -800,6 +801,7 @@ export function registerWorkspaceRoutes({
       const rawChannelId =
         messageMatch?.[1] ??
         nameMatch?.[1] ??
+        skipMatch?.[1] ??
         runtimeMatch?.[1] ??
         toolCallMatch?.[1] ??
         runtimeContextMatch?.[1] ??
@@ -850,6 +852,13 @@ export function registerWorkspaceRoutes({
         return
       }
 
+      if (skipMatch) {
+        if (req.method !== 'POST') return writeError(res, 405, 'method-not-allowed', 'Method not allowed.')
+        const contract = HostApiContracts.skipHandoffSummary
+        const { id } = contract.parseRequest(await readJsonBody(req))
+        writeContractJson(res, 200, contract, { skipped: runtime.host.skipHandoffSummary(typedChannelId, id) })
+        return
+      }
       if (runtimeMatch) {
         if (req.method !== 'GET') {
           writeError(res, 405, 'method-not-allowed', 'Method not allowed.')

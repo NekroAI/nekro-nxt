@@ -66,7 +66,7 @@ DSH Settings 使用现有路径级 mutate 与 Credentials；普通 Cordis Config
 
 ## 模型套餐登录
 
-供应商可以登录账号、使用订阅套餐额度来代替 API 密钥，目前开放 ChatGPT。在“设置 → 模型 → 添加供应商”选择“ChatGPT 套餐（登录账号）”，或在 OpenAI 供应商页把凭据切换为“ChatGPT 套餐”，点“Continue with ChatGPT”完成授权。可以添加多个账号，同一时间使用其中一个。
+供应商可以登录账号、使用订阅套餐额度来代替 API 密钥，目前开放 ChatGPT。在“设置 → 运行引擎 → DSH → 添加供应商”选择“ChatGPT 套餐（登录账号）”，或在 OpenAI 供应商页把凭据切换为“ChatGPT 套餐”，点“Continue with ChatGPT”完成授权。可以添加多个账号，同一时间使用其中一个。
 
 凭据保存在 DSH 凭据文件 `dsh/.credentials.yaml`：正在使用的账号在 `llm-pi-ai/openai`，其他账号在 `nekro-nxt/subscription-openai`。不要把这个文件交给两个同时运行的实例，它们会争用同一个会轮换的刷新令牌。
 
@@ -108,7 +108,7 @@ Spill 由 Server 自有的 DSH `SpillStore` 实现写入 `dataRoot/dsh/spill/`�
 
 [SessionRouter](src/antigravity/router.ts) 在创建会话时按固定的 AgentRevision 选择驱动。模型引用中的 `nxt:acp:antigravity` 是保留的运行引擎标识，模型编号与思考强度来自 agy。其余模型仍交给 DSH。已有智能体不迁移。切换引擎按不兼容配置换代，收尾和交接仍交给原驱动。内置、群聊与私聊共用 ChannelRuntime、Adapter 和出站处理。只有通信工具产生可见发言。
 
-管理员从仓库根目录运行第一条命令准备镜像和账号卷，再到「设置 → Antigravity」登录和查询额度。后两条命令供终端操作。需要 Docker 引擎能从容器通过 `host.docker.internal` 访问服务端回环端口，且服务端进程能执行 Docker CLI。已验证本机 OrbStack 环境。默认的单容器部署没有这项能力。不要把 Docker 套接字挂进智能体容器。
+管理员从仓库根目录运行第一条命令准备镜像和账号卷，再到「设置 → 运行引擎 → Antigravity」登录和查询额度。后两条命令供终端操作。需要 Docker 引擎能从容器通过 `host.docker.internal` 访问服务端回环端口，且服务端进程能执行 Docker CLI。已验证本机 OrbStack 环境。默认的单容器部署没有这项能力。不要把 Docker 套接字挂进智能体容器。
 
 ```bash
 bash scripts/antigravity.sh prepare
@@ -119,7 +119,7 @@ bash scripts/antigravity.sh usage
 [准备脚本](../../scripts/antigravity.sh)核对 Google 清单、固定版本和 SHA-512，构建 `nxt-agy:1.6.5`。[账号管理](src/antigravity/account.ts)通过 `POST /api/antigravity/account` 调用固定的登录、状态、退出和额度命令。网页登录使用 `agy login --no-browser`，授权码通过标准输入提交。授权请求五分钟后过期，服务停止时关闭待授权容器。切换先退出再登录，运行中的回复结束前拒绝切换。正式账号保存在带专用标签的 Docker 卷 `nxt-agy-profile`，与本机 agy 和下方试验卷分开。同一 Docker 宿主的多个实例分别设置 `NEKRO_ANTIGRAVITY_PROFILE=nxt-agy-profile-<实例名>`，实例名使用小写字母、数字、下划线和连字符。准备、登录和启动 Server 使用相同的值。一个实例的 Antigravity 智能体共用该账号。
 
 - [驱动](src/antigravity/driver.ts)按需启动 agy，采用 ACP v1 和每会话独立进程。管理接口 `POST /api/antigravity/options` 通过空会话读取模型和思考强度，不提交推理请求。服务端新建、编辑和恢复时校验所选配置。网络或账号异常时不回退到系统登录或 DSH。
-- [频道输入](src/antigravity/channel.ts)包含人设、频道指令、笔记、成员、时间、引用、标注和唤醒原因。已授权的图片和音频在单次输入中按内容去重，合计上限 4 MiB。切换到新的 ACP 会话后，交接内容随首次输入带入。ACP 交出最近 30 条里的频道摘录，最多 6000 字符，清空会话时不交接。
+- [频道输入](src/antigravity/channel.ts)包含人设、频道指令、笔记、成员、时间、引用、标注和唤醒原因。已授权的图片和音频在单次输入中按内容去重，合计上限 4 MiB。切换到新的 ACP 会话后，交接内容随首次输入带入。跨引擎默认直接交接最近 30 条里的已发送及已接收消息摘录和上次摘要，合计最多 6000 字符。可改用 DSH 整理完整摘要或开启全新会话。全新会话不保存交接原文，清空会话时不交接。
 - [工具](src/antigravity/tools.ts)通过回环 HTTP MCP 绑定当前 Episode，按会话轮换凭据。支持发送、结束回应、历史阅读与搜索、文本附件读取、笔记、撤回和戳一戳。[定时任务](src/antigravity/schedule.ts)按智能体权限注册，使用宿主调度器。容器拒绝文件、命令、网址操作和额外授权请求，仍可联网。DSH 专属工具、插件、子对话、压缩模型和备用模型不在 ACP 中执行。
 - 每轮最多尝试五条不同消息。部分成功或投递不明后停止继续发送。正常结束却缺少必要回执时，最多再请求两次纠正。支持工具执行期间一次原生追加，其他输入在后续轮次处理。实测原请求可先返回 `end_turn`，驱动等追加请求也结束后再结算。[运行时](src/antigravity/projection.ts)只保留近 40 轮的输入计数、工具状态、投递结果和对端报告的上下文占用。
 - [AcpJournal](../../packages/storage-sqlite/src/acp.ts) 独占数据根的 `antigravity/sessions.sqlite`，持久化会话映射和收件箱，与 Core 一起备份和恢复。排队事件按编号从 Core 重建，已提交但未确认的请求标为 `uncertain`，不自动重放。远端会话丢失时停止恢复。账号卷内的登录、历史和日志需要单独管理，NXT 的备份、清除频道历史和删除智能体都不删除 Docker 卷里的记录。

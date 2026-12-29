@@ -153,7 +153,7 @@ export function PersonaInstallDialog({
                 />
               </Field>
             ) : (
-              <Banner tone="warn">当前没有可用模型。请先在「设置 → 模型」中添加供应商。</Banner>
+              <Banner tone="warn">当前没有可用模型。请先在「设置 → 运行引擎 → DSH」中添加供应商。</Banner>
             )}
           </>
         ) : (

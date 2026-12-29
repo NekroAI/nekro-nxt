@@ -305,6 +305,8 @@ export const workspaceApi = {
     request: HostApiRequest<'updateChannelContextPolicy'>,
     options?: HostRequestOptions,
   ) => callHostApi(HostApiContracts.updateChannelContextPolicy, { channelId }, request, options),
+  skipHandoffSummary: (channelId: string, id: string) =>
+    callHostApi(HostApiContracts.skipHandoffSummary, { channelId }, { id }),
   getChannelRuntimeInput: (channelId: string, messageId: string, options?: HostRequestOptions) =>
     callHostApi(HostApiContracts.getChannelRuntimeInput, { channelId, messageId }, undefined, options),
   getChannelRuntimeContext: (channelId: string, options?: HostRequestOptions) =>

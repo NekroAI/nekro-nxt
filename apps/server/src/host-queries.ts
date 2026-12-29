@@ -62,7 +62,19 @@ export const assembleChannelRuntime = (
   if (!binding) return emptyChannelRuntimeProjection(channelId)
   const episode = runtime.repository.getActiveEpisode(channelId, binding.agentId)
   const pendingInjectCount = episode === undefined ? 0 : runtime.repository.listRecoverableAdmissions(episode.id).length
+  const wait = runtime.host.handoffWait(channelId)
   if (episode?.dshSessionId && isAcpSession(episode.dshSessionId)) {
+    if (wait)
+      return projectChannelRuntime({
+        channelId,
+        agentId: binding.agentId,
+        episodeId: episode.id,
+        sessionStatus: 'idle',
+        pendingInjectCount,
+        events: [],
+        handoffWait: wait,
+        newSessionCompactionStartedAt: runtime.host.newSessionCompactionStartedAt(channelId) ?? Date.now(),
+      })
     const live = runtime.sessions.snapshot(episode.dshSessionId)
     if (live) return live
     return projectChannelRuntime({
@@ -86,6 +98,7 @@ export const assembleChannelRuntime = (
     ...(episode === undefined ? {} : { episodeId: episode.id }),
     sessionStatus: live?.status ?? 'missing',
     pendingInjectCount,
+    ...(wait ? { handoffWait: wait } : {}),
     ...(compactionStartedAt === undefined ? {} : { newSessionCompactionStartedAt: compactionStartedAt }),
     ...(modelFallback === undefined ? {} : { modelFallback }),
     ...(compactionFailure === undefined ? {} : { compactionFailure }),

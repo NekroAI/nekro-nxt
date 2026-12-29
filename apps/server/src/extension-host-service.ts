@@ -190,7 +190,7 @@ export interface NxtServiceBackends {
     secrets: readonly NxtFetchSecret[],
     target: NxtDownloadTarget,
   ) => Promise<NxtDownloadResult>
-  /** 设置 → 存储 → 扩展下载上限; the highest allowed when absent. */
+  /** 设置 → 存储与备份 → 扩展下载上限; the highest allowed when absent. */
   readonly downloadLimitBytes?: () => number
   /** A channel Asset from streamed bytes (`assets.fromUrl`); the library's channel import when absent. */
   readonly createAssetFromStream?: (channelId: string, bytes: AsyncIterable<Uint8Array>) => Promise<NxtAssetRecord>
@@ -564,7 +564,7 @@ const assetReader = (
     }),
 })
 
-const DOWNLOAD_SETTING = '「设置 → 存储 → 扩展下载上限」'
+const DOWNLOAD_SETTING = '「设置 → 存储与备份 → 扩展下载上限」'
 
 /** 扩展下载上限: what one download may write, never above the highest an administrator can set. */
 const downloadLimit = (backends: NxtServiceBackends): number =>

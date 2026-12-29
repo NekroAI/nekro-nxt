@@ -22,7 +22,7 @@ const failure = (error: unknown) => toast(error instanceof Error ? error.message
 export function StorageSection() {
   return (
     <>
-      <SectionHead title="存储" />
+      <SectionHead title="存储与备份" />
       <PropertyList>
         <DataDirectoryRows />
         <UpgradeBackupRows />

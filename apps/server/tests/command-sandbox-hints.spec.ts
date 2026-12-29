@@ -29,7 +29,7 @@ describe('command sandbox hints', () => {
     expect(windows).toContain('NTFS')
     expect(windows).toContain('「完整访问」')
     expect(sandboxHint('unavailable', 'linux')).toContain('bubblewrap')
-    expect(sandboxHint('unavailable', 'linux')).not.toContain('设置 → 存储')
+    expect(sandboxHint('unavailable', 'linux')).not.toContain('设置 → 存储与备份')
     expect(sandboxHint('denied', 'darwin')).toContain('只允许在你的工作区里')
     expect(sandboxHint('approval', 'win32')).toContain('告诉管理员')
   })

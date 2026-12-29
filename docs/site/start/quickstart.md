@@ -1,6 +1,6 @@
 ---
 summary: 从安装到在内置频道里和智能体说上第一句话，再把它接进群聊。
-ui: [概览, 设置 → 模型, 智能体, 接线]
+ui: [概览, 设置 → 运行引擎 → DSH, 智能体, 接线]
 routes: [/live]
 keywords: [安装, 上手, 第一次使用, 新手, 怎么开始, 从哪里开始]
 flow: quickstart
@@ -24,7 +24,7 @@ flow: quickstart
 智能体要靠大模型思考和说话。NekroNXT 内置了 DeepSeek，只需要填一个 API 密钥：
 
 1. 到 [DeepSeek 开放平台](https://platform.deepseek.com/api_keys)注册并创建 API 密钥，复制下来；
-2. 打开「设置 → 模型」，点 DeepSeek；
+2. 打开「设置 → 运行引擎 → DSH」，点 DeepSeek；
 3. 把密钥粘贴到「API 密钥」，点「保存供应商」。
 
 ![在设置里填写 DeepSeek 的 API 密钥](shot:quickstart-model-key)

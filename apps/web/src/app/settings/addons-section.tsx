@@ -507,7 +507,7 @@ function SpeechCloudSettings() {
           label="供应商"
           description={
             settings !== undefined && providers.length === 0
-              ? '在「设置 → 模型」添加 OpenAI 兼容的供应商后，可以在这里选择'
+              ? '在「设置 → 运行引擎 → DSH」添加 OpenAI 兼容的供应商后，可以在这里选择'
               : undefined
           }
           tip="需要供应商提供 OpenAI 兼容的语音转写。"

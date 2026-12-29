@@ -11,6 +11,7 @@ import {
 } from '@nekro-nxt/contracts'
 import type { ChannelRuntime } from '@nekro-nxt/channel-runtime'
 import type { SqliteCoreRepository } from '@nekro-nxt/storage-sqlite'
+import { type CommandEngine, engineStatus, usageText } from './usage.js'
 import { RESPONSE_MODE_LABELS } from './builtins.js'
 import type { CommandDirectory } from './catalog.js'
 import { mutateRecord, type CommandReplies } from './replies.js'
@@ -39,6 +40,7 @@ export interface CommandExecutorOptions {
   readonly deferExecution?: boolean
   readonly governance?: () => CommandGovernancePort | undefined
   readonly compactionThreshold?: () => CompactionThresholdPort | undefined
+  readonly engine?: CommandEngine
 }
 
 interface QueuedCommand {
@@ -367,12 +369,18 @@ export class CommandExecutor {
           ].join('\n'),
         )
       },
+      usageText: async () => {
+        guard()
+        const result = await usageText(repository, record.channelId, this.#o.engine)
+        guard()
+        return result
+      },
       statusText: () => {
         const status = this.#status(record.channelId)
         const channel = repository.getChannel(record.channelId)
         const binding = repository.getBinding(record.channelId)
         const agent = binding === undefined ? undefined : repository.getAgent(binding.agentId)?.revision.displayName
-        return `频道：${channel?.displayName ?? '当前频道'}\n智能体：${agent ?? '未绑定'}\n响应模式：${status.responseMode ?? '未绑定'}\n暂停状态：${status.paused === true ? '已暂停' : '未暂停'}\n运行状态：${status.running ? '运行中' : '空闲'}`
+        return `频道：${channel?.displayName ?? '当前频道'}\n智能体：${agent ?? '未绑定'}\n响应模式：${status.responseMode ?? '未绑定'}\n暂停状态：${status.paused === true ? '已暂停' : '未暂停'}\n运行状态：${status.running ? '运行中' : '空闲'}${engineStatus(repository, record.channelId, this.#o.engine)}`
       },
       pause: async () => {
         const outcome = await this.#o.channels().setPaused(record.channelId, true, {

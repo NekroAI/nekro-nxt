@@ -515,7 +515,9 @@ describe('cloud speech', () => {
     expect(await call()).toEqual({ text: 'plain words', segments: [{ start: 0, end: 2, text: 'plain words' }] })
     expect(stub.received[0]!.fields).not.toHaveProperty('language')
     expect(stub.received[0]!.authorization).toBeUndefined()
-    await expect(call()).rejects.toThrow('语音识别供应商拒绝了请求，请到「设置 → 模型」检查 API 密钥：Invalid API key')
+    await expect(call()).rejects.toThrow(
+      '语音识别供应商拒绝了请求，请到「设置 → 运行引擎 → DSH」检查 API 密钥：Invalid API key',
+    )
     await expect(call()).rejects.toThrow('语音识别供应商没有这个模型或转写接口：model not found')
     await expect(call()).rejects.toThrow('语音识别供应商限流或额度不足，请稍后再试：slow down')
     await expect(call()).rejects.toThrow('语音识别请求失败（HTTP 502）：upstream down')

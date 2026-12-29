@@ -125,13 +125,19 @@ export class AntigravityAccount {
   private pending: Pending | undefined
   private operation: Promise<View> | undefined
   private closed = false
+  private last: Extract<View, { state: 'signed-in' }> | undefined
+  private reading: Promise<View> | undefined
   constructor(private readonly run = launch) {}
   private async status() {
     const result = await (await this.run('status')).done
-    if (!result.ok && /not signed in/i.test(result.stderr + result.stdout)) return undefined
+    if (!result.ok && /not signed in/i.test(result.stderr + result.stdout)) {
+      this.last = undefined
+      return undefined
+    }
     const account = result.stdout.match(/Signed in as ([^\s]+@[^\s]+) /i)?.[1]
     if (!result.ok || !account)
       return fail(failure(result.stderr, '无法读取 Antigravity 登录状态，请检查 Docker 和网络。'))
+    if (this.last?.account !== account) this.last = undefined
     return account
   }
   private async cancel() {
@@ -141,7 +147,7 @@ export class AntigravityAccount {
     clearTimeout(current.timer)
     await current.process.stop()
   }
-  private async execute(input: Input, beforeChange?: () => Promise<void>): Promise<View> {
+  private async execute(input: Input | { action: 'query' }, beforeChange?: () => Promise<void>): Promise<View> {
     if (input.action === 'finish' || input.action === 'cancel') {
       const attempt = this.pending
       if (!attempt || attempt.id !== input.id) return fail(expired)
@@ -185,24 +191,48 @@ export class AntigravityAccount {
       })
       return { state: 'pending', id, url, expiresAt: Date.now() + lifetime }
     }
+    if (input.action === 'query' || input.action === 'usage') {
+      if (!account) return { state: 'signed-out' }
+      if (input.action === 'usage' && account !== input.account) return fail('账号已变化，请刷新账号状态。')
+      const last = this.last
+      if (input.action === 'query' && last?.checkedAt && Date.now() - last.checkedAt < 60000) return last
+      try {
+        const result = await (await this.run('usage')).done
+        if (!result.ok) return fail(failure(result.stderr + result.stdout, '查询额度失败，请检查网络或稍后重试。'))
+        this.last = { state: 'signed-in', account, quotas: quotas(result.stdout), checkedAt: Date.now() }
+        return this.last
+      } catch (error) {
+        if (last?.checkedAt && Date.now() - last.checkedAt < 3600000) return { ...last, stale: true }
+        throw error
+      }
+    }
     if (!account || input.account !== account) return fail('账号已变化，请刷新账号状态。')
-    if (input.action === 'logout') {
-      await beforeChange?.()
-      await this.cancel()
-    }
-    const result = await (await this.run(input.action)).done
-    if (input.action === 'usage') {
-      if (!result.ok) return fail(failure(result.stderr + result.stdout, '查询额度失败，请检查网络或稍后重试。'))
-      return { state: 'signed-in', account, quotas: quotas(result.stdout) }
-    }
+    await beforeChange?.()
+    await this.cancel()
+    const result = await (await this.run('logout')).done
     if (!result.ok || (await this.status())) return fail('退出失败，请刷新账号状态后重试。')
     return { state: 'signed-out' }
   }
-  request(input: Input, beforeChange?: () => Promise<void>) {
+  async quota() {
+    const view = await this.request({ action: 'query' })
+    if (view.state !== 'signed-in' || !view.quotas) return undefined
+    return { quotas: view.quotas, checkedAt: view.checkedAt, stale: view.stale }
+  }
+  request(input: Input | { action: 'query' }, beforeChange?: () => Promise<void>): Promise<View> {
+    const read = input.action === 'query' || input.action === 'usage'
+    if (read && this.reading)
+      return this.reading.then((view) => {
+        if (input.action === 'usage' && view.state === 'signed-in' && view.account !== input.account)
+          return fail('账号已变化，请刷新账号状态。')
+        return view
+      })
     if (this.closed || this.operation) return Promise.reject(new AcpConfigError('账号操作尚未结束，请稍后重试。'))
+    if (input.action === 'finish' || input.action === 'start' || input.action === 'logout') this.last = undefined
     this.operation = this.execute(input, beforeChange).finally(() => {
+      this.reading = undefined
       this.operation = undefined
     })
+    if (read) this.reading = this.operation
     return this.operation
   }
   async dispose() {

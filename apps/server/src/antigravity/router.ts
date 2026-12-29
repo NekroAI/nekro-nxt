@@ -6,6 +6,7 @@ import { ANTIGRAVITY_ENGINE, type ChannelId, type HostApiRequest, type HostApiRe
 import type { AgentModelSelection, AssetService } from '@nekro-nxt/core'
 import type { SqliteCoreRepository } from '@nekro-nxt/storage-sqlite'
 import type { AgentImageDiagnostics, ChannelMemberRelations } from '../session-image-context.js'
+import { readCompactionSettings } from '../compaction-settings.js'
 import { AntigravityAccount } from './account.js'
 import { AcpDriver, AcpReplyError } from './driver.js'
 import { AcpJournal } from '@nekro-nxt/storage-sqlite'
@@ -27,7 +28,7 @@ const message = (error: unknown) =>
   error instanceof AcpConfigError
     ? error.message
     : error instanceof RequestError && error.code === -32000
-      ? '请在「设置 → Antigravity」登录独立账号。'
+      ? '请在「设置 → 运行引擎 → Antigravity」登录独立账号。'
       : error instanceof RequestError && error.code === -32002
         ? '找不到原来的 Antigravity 会话。请清空上下文后重试。'
         : 'Antigravity 连接失败。请检查独立账号、Docker 和网络。'
@@ -142,6 +143,9 @@ export class SessionRouter implements AgentSessionDriver {
     }
   }
 
+  quota() {
+    return this.account.quota()
+  }
   async manageAccount(input: HostApiRequest<'antigravityAccount'>) {
     if (this.disposed || this.changingAccount) throw new AcpConfigError('账号操作尚未结束，请稍后重试。')
     if (input.action === 'status' || input.action === 'usage' || input.action === 'cancel')
@@ -318,10 +322,30 @@ export class SessionRouter implements AgentSessionDriver {
     this.owners.set(id, driver.sessions.get(id)!.owner)
   }
   async createHandoffSummary(input: Parameters<AgentSessionDriver['createHandoffSummary']>[0]) {
-    const current = this.repository.getAgent(input.episode.agentId)
-    if (isAcpSession(input.dshSessionId) || current?.revision.model.provider === ANTIGRAVITY_ENGINE)
-      await this.whenIdle(input.dshSessionId)
-    if (!isAcpSession(input.dshSessionId)) return this.dsh.createHandoffSummary(input)
+    const sourceAcp = isAcpSession(input.dshSessionId)
+    const target = input.targetRevision ?? this.repository.getAgent(input.episode.agentId)?.revision
+    const targetAcp = target?.model.provider === ANTIGRAVITY_ENGINE
+    const policy =
+      target && sourceAcp !== targetAcp
+        ? (readCompactionSettings({ get: (key) => this.repository.getSystemSetting(key) }).engineHandoff ?? 'quick')
+        : undefined
+    if (!input.sourceClosed && (sourceAcp || targetAcp)) {
+      // An unavailable old session can still hand off durable history. Never downgrade 'fresh' to a history fallback.
+      try {
+        await this.whenIdle(input.dshSessionId)
+      } catch (error) {
+        if (!policy) throw error
+      }
+    }
+    if (policy) {
+      if (policy === 'fresh')
+        return { summary: '已开始全新会话。', provider: 'nekro-nxt', model: 'fresh', omitRecentEvents: true }
+      if (policy === 'summary') return this.dsh.createHandoffSummary(input)
+      const channel = new AcpChannel(this.repository, this.members, this.assets, {})
+      const result = channel.handoff(input, this.journal?.queuedEvents(input.episode.id) ?? new Set())
+      return { ...result, summary: this.port.secrets?.redact(result.summary) ?? result.summary }
+    }
+    if (!sourceAcp) return this.dsh.createHandoffSummary(input)
     if (!this.peer) throw new Error('原会话暂时不可用。')
     return this.peer.driver.createHandoffSummary(input)
   }

@@ -1,9 +1,9 @@
 import { AntigravitySection } from './antigravity-section.js'
+import { ANTIGRAVITY_ENGINE } from '@nekro-nxt/contracts'
 import { presetByKey } from '../../provider-presets.js'
 import { CommandsSection } from './commands-section.js'
 import { SectionHead } from './section-head.js'
 import {
-  Orbit,
   Bell,
   Blocks,
   ChevronRight,
@@ -97,30 +97,30 @@ import { formatBytes } from '../../desktop-storage.js'
 import { useDesktopUpdate, type DesktopPlatform } from '../../desktop-update.js'
 import styles from './settings.module.css'
 
-// Four groups (docs/NekroNxt界面交互模型.md §9); the order inside a group is the order people need them.
+// The narrow selector follows the same order as the grouped sidebar.
 const GROUPS = [
   { key: 'runtime', label: '智能体运行' },
-  { key: 'links', label: '连接' },
-  { key: 'permission', label: '权限' },
+  { key: 'links', label: '扩展与集成' },
+  { key: 'permission', label: '账号与授权' },
+  { key: 'client', label: '客户端' },
   { key: 'system', label: '系统' },
 ] as const
 
 const SECTIONS = [
-  { key: 'models', label: '模型', group: 'runtime', icon: <Cpu size={16} /> },
-  { key: 'antigravity', label: 'Antigravity', group: 'runtime', icon: <Orbit size={16} /> },
-  { key: 'dsh', label: 'DSH 插件', group: 'runtime', icon: <Blocks size={16} /> },
-  { key: 'chat', label: '聊天', group: 'runtime', icon: <MessageCircle size={16} /> },
-  { key: 'conversations', label: '子对话', group: 'runtime', icon: <MessagesSquare size={16} /> },
-  { key: 'addons', label: '附加功能', group: 'runtime', icon: <PackagePlus size={16} /> },
+  { key: 'models', label: '运行引擎', group: 'runtime', icon: <Cpu size={16} /> },
+  { key: 'chat', label: '会话与上下文', group: 'runtime', icon: <MessagesSquare size={16} /> },
+  { key: 'messages', label: '消息与回应', group: 'runtime', icon: <MessageCircle size={16} /> },
+  { key: 'dsh', label: 'DSH 插件', group: 'links', icon: <Blocks size={16} /> },
+  { key: 'addons', label: '附加功能', group: 'links', icon: <PackagePlus size={16} /> },
   { key: 'adapters', label: '平台适配器', group: 'links', icon: <Plug size={16} /> },
-  { key: 'credentials', label: '凭据', group: 'links', icon: <KeyRound size={16} /> },
-  { key: 'accounts', label: '关联账号', group: 'links', icon: <Link2 size={16} /> },
+  { key: 'credentials', label: '凭据', group: 'permission', icon: <KeyRound size={16} /> },
+  { key: 'accounts', label: '关联账号', group: 'permission', icon: <Link2 size={16} /> },
   { key: 'administrators', label: '管理员', group: 'permission', icon: <ShieldCheck size={16} /> },
   { key: 'commands', label: '聊天命令', group: 'permission', icon: <SquareSlash size={16} /> },
-  { key: 'access', label: '登录与访问', group: 'permission', icon: <MonitorSmartphone size={16} /> },
-  { key: 'notifications', label: '通知', group: 'system', icon: <Bell size={16} /> },
-  { key: 'appearance', label: '外观', group: 'system', icon: <Palette size={16} /> },
-  { key: 'storage', label: '存储', group: 'system', icon: <HardDrive size={16} /> },
+  { key: 'appearance', label: '外观', group: 'client', icon: <Palette size={16} /> },
+  { key: 'notifications', label: '通知', group: 'client', icon: <Bell size={16} /> },
+  { key: 'access', label: '登录与访问', group: 'system', icon: <MonitorSmartphone size={16} /> },
+  { key: 'storage', label: '存储与备份', group: 'system', icon: <HardDrive size={16} /> },
   { key: 'logs', label: '日志保存', group: 'system', icon: <ScrollText size={16} /> },
   { key: 'feedback', label: '社区反馈', group: 'system', icon: <Inbox size={16} /> },
   { key: 'about', label: '关于', group: 'system', icon: <Info size={16} /> },
@@ -137,7 +137,9 @@ const listedProviders = (providers: readonly ProviderView[]): readonly ProviderV
 const DSH_GROUPS = ['builtin', 'installed', 'runtime'] as const
 
 export default function SettingsSpace() {
-  const { section, item } = useParams<{ section: string; item: string }>()
+  const { section: route, item } = useParams<{ section: string; item: string }>()
+  const acp = route === 'antigravity'
+  const section = acp ? 'models' : route === 'conversations' ? 'chat' : route
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const current = SECTIONS.find((item) => item.key === section)
@@ -163,8 +165,8 @@ export default function SettingsSpace() {
   const requestedEntry = params.get('entry') ?? ''
   const dshEntry = dsh.entries.find((entry) => entry.id === requestedEntry)
   useEffect(() => {
-    if (section === 'models' && !llm.settings && !llm.loading) void llm.load()
-  }, [section])
+    if (section === 'models' && !acp && !llm.settings && !llm.loading) void llm.load()
+  }, [section, acp])
   // 社区地址已移到「社区 → 账号」底部，旧地址直接带过去。
   if (section === 'community') return <Navigate to="/community/account" replace />
   // 界面检查和检索并入了附加功能。
@@ -208,7 +210,14 @@ export default function SettingsSpace() {
         </ListPane>
       }
     >
-      {section === 'models' ? (
+      {acp ? (
+        <MainContent width="readable">
+          <NarrowNav section="models" />
+          <EngineSwitch acp />
+          <AntigravitySection />
+          <EngineAgents acp />
+        </MainContent>
+      ) : section === 'models' ? (
         <ModelsSection
           providers={providers}
           providerId={providerId}
@@ -246,11 +255,11 @@ export default function SettingsSpace() {
               <CommandsSection />
             </>
           ) : null}
-          {section === 'antigravity' ? <AntigravitySection /> : null}
+
           {section === 'logs' ? <LogSettings /> : null}
           {section === 'adapters' ? <Adapters /> : null}
           {section === 'chat' ? <Chat /> : null}
-          {section === 'conversations' ? <SubConversations /> : null}
+          {section === 'messages' ? <Messages /> : null}
           {section === 'notifications' ? <NotificationsSection /> : null}
           {section === 'feedback' ? <FeedbackSettingsSection /> : null}
           {section === 'access' ? (
@@ -283,6 +292,51 @@ function NarrowNav({ section }: { readonly section: SectionKey }) {
         onValueChange={(value) => void navigate(`/settings/${value}`)}
       />
     </div>
+  )
+}
+
+function EngineSwitch({ acp = false }: { acp?: boolean }) {
+  const navigate = useNavigate()
+  return (
+    <div className={styles.actions}>
+      <Segmented
+        label="运行引擎"
+        value={acp ? 'antigravity' : 'models'}
+        options={[
+          { value: 'models', label: 'DSH' },
+          { value: 'antigravity', label: 'Antigravity' },
+        ]}
+        onChange={(value) => void navigate('/settings/' + value)}
+      />
+    </div>
+  )
+}
+
+function EngineAgents({ acp = false }: { acp?: boolean }) {
+  const all = useProductStore((state) => state.agents)
+  const agents = all.filter((agent) => (agent.modelRef?.provider === ANTIGRAVITY_ENGINE) === acp)
+  return (
+    <PropertyGroup title={'使用此引擎的智能体 · ' + agents.length}>
+      {agents.length ? (
+        <PropertyList>
+          {agents.map((agent) => (
+            <PropertyRow
+              key={agent.id}
+              label={
+                <Link className={styles.link} to={'/agents/' + agent.id}>
+                  {agent.name}
+                </Link>
+              }
+              description={agent.modelRef?.model ?? agent.model}
+            >
+              <span className={styles.muted}>{agent.channels.length} 个频道</span>
+            </PropertyRow>
+          ))}
+        </PropertyList>
+      ) : (
+        <p className={styles.note}>还没有智能体使用此引擎。</p>
+      )}
+    </PropertyGroup>
   )
 }
 
@@ -347,6 +401,7 @@ function ModelsSection({
   const list = (
     <>
       <NarrowNav section="models" />
+      <EngineSwitch />
       <SectionHead
         title="模型"
         actions={
@@ -378,10 +433,11 @@ function ModelsSection({
             </Button>
           }
         >
-          智能体需要至少一个可用的模型供应商才能回复。
+          使用 DSH 的智能体需要至少一个可用的模型供应商。
         </EmptyState>
       )}
       {ready ? <FallbackCooldowns /> : null}
+      <EngineAgents />
       <AddProviderDialog open={adding} onOpenChange={setAdding} providers={providers} onPick={onSelect} />
     </>
   )
@@ -671,23 +727,51 @@ function FallbackCooldowns() {
   )
 }
 
-const COMPACTION_WAIT_OPTIONS = [60, 120, 180, 300, 600].map((seconds) => ({
+const COMPACTION_WAIT_OPTIONS = [15, 30, 60, 120, 180, 300, 600].map((seconds) => ({
   value: String(seconds),
-  label: `${seconds / 60} 分钟`,
+  label: seconds < 60 ? seconds + ' 秒' : `${seconds / 60} 分钟`,
 }))
 
-function Chat() {
+function Messages() {
   const [pacing, setPacing] = useState<MessagePacing>()
-  const [compaction, setCompaction] = useState<CompactionSettings>()
-  const [idleThreshold, setIdleThreshold] = useState('')
-  const [compactionSaving, setCompactionSaving] = useState(false)
-  const compactionSavePending = useRef(false)
   useEffect(() => {
     const controller = new AbortController()
     workspaceApi
       .getMessagePacingSettings({ signal: controller.signal })
       .then((settings) => setPacing(settings.pacing))
       .catch(() => undefined)
+    return () => controller.abort()
+  }, [])
+  const change = (next: MessagePacing) => {
+    const previous = pacing
+    setPacing(next)
+    workspaceApi.updateMessagePacingSettings({ pacing: next }).catch((error: unknown) => {
+      setPacing(previous)
+      toast(error instanceof Error ? error.message : String(error), { tone: 'bad' })
+    })
+  }
+  return (
+    <>
+      <SectionHead title="消息与回应" />
+      <PropertyList>
+        <PropertyRow label="连发间隔" tip="智能体一次连着发几条消息时，每条之间停一下再发，字多的停得久一些。">
+          {pacing === undefined ? (
+            <Skeleton width={220} height={28} />
+          ) : (
+            <Segmented label="连发间隔" value={pacing} onChange={change} options={PACING_OPTIONS} />
+          )}
+        </PropertyRow>
+      </PropertyList>
+    </>
+  )
+}
+function Chat() {
+  const [compaction, setCompaction] = useState<CompactionSettings>()
+  const [idleThreshold, setIdleThreshold] = useState('')
+  const [compactionSaving, setCompactionSaving] = useState(false)
+  const compactionSavePending = useRef(false)
+  useEffect(() => {
+    const controller = new AbortController()
     workspaceApi
       .getCompactionSettings({ signal: controller.signal })
       .then((settings) => {
@@ -707,7 +791,7 @@ function Chat() {
       .then((settings) => {
         setCompaction(settings)
         setIdleThreshold(String(settings.idleThresholdPercent))
-        toast('已保存')
+        toast('已保存', { group: 'session-settings' })
       })
       .catch((error: unknown) => {
         setIdleThreshold(String(previous?.idleThresholdPercent ?? 50))
@@ -729,102 +813,123 @@ function Chat() {
     setIdleThreshold(String(value))
     if (value !== compaction.idleThresholdPercent) saveCompaction({ ...compaction, idleThresholdPercent: value })
   }
-  const change = (next: MessagePacing) => {
-    const previous = pacing
-    setPacing(next)
-    workspaceApi.updateMessagePacingSettings({ pacing: next }).catch((error: unknown) => {
-      setPacing(previous)
-      toast(error instanceof Error ? error.message : String(error), { tone: 'bad' })
-    })
-  }
   return (
     <>
-      <SectionHead title="聊天" />
-      <PropertyList>
-        <PropertyRow label="连发间隔" tip="智能体一次连着发几条消息时，每条之间停一下再发，字多的停得久一些。">
-          {pacing === undefined ? (
-            <Skeleton width={220} height={28} />
-          ) : (
-            <Segmented label="连发间隔" value={pacing} onChange={change} options={PACING_OPTIONS} />
-          )}
-        </PropertyRow>
-        <PropertyRow
-          label="闲置压缩阈值"
-          width="sm"
-          description="建议 30%–60%。数值越高，闲置后越少触发压缩。"
-          tip="会话闲置满 6 小时后，下次唤醒时，上下文占用达到此比例才会先压缩并开启新会话；低于此比例则继续原会话。上下文接近容量上限时仍会自动压缩。"
-        >
-          {compaction === undefined ? (
-            <Skeleton width={160} height={28} />
-          ) : (
-            <div className={styles.inlineForm}>
-              <Input
-                aria-label="闲置压缩阈值（%）"
-                type="number"
-                min={1}
-                max={100}
-                step={1}
-                value={idleThreshold}
-                disabled={compactionSaving}
-                onChange={(event) => setIdleThreshold(event.target.value)}
-                onBlur={saveIdleThreshold}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    event.currentTarget.blur()
-                  }
+      <SectionHead title="会话与上下文" />
+      <PropertyGroup title="切换运行引擎">
+        <PropertyList>
+          <PropertyRow
+            label="跨引擎交接"
+            layout="stacked"
+            description={
+              compaction?.engineHandoff === 'fresh'
+                ? '新会话不带入旧对话。频道历史、说明和笔记仍保留。'
+                : compaction?.engineHandoff === 'summary'
+                  ? '由 DSH 压缩模型整理对话。等待过久时可在频道中跳过。'
+                  : '直接带入已有摘要和近期消息摘录，最多 6000 字。'
+            }
+          >
+            {compaction ? (
+              <Segmented
+                label="跨引擎交接"
+                value={compaction.engineHandoff ?? 'quick'}
+                onChange={(value) => {
+                  if (value === 'quick' || value === 'summary' || value === 'fresh')
+                    saveCompaction({ ...compaction, engineHandoff: value })
                 }}
+                options={[
+                  { value: 'quick', label: '快速交接' },
+                  { value: 'summary', label: '完整摘要' },
+                  { value: 'fresh', label: '全新会话' },
+                ]}
               />
-              <span aria-hidden="true">%</span>
-            </div>
-          )}
-        </PropertyRow>
-        <PropertyRow
-          label="开新会话时的压缩模型"
-          layout="stacked"
-          tip="开新会话需要摘要时，使用此模型整理上一段对话。选择更快的模型可缩短等待时间。智能体可以单独指定。"
-        >
-          {compaction === undefined ? (
-            <Skeleton width={320} height={28} />
-          ) : (
-            <CompactionModelField
-              label="开新会话时的压缩模型"
-              disabled={compactionSaving}
-              followLabel="跟随智能体的主模型"
-              value={compaction.newSessionModel.mode === 'custom' ? compaction.newSessionModel.model : undefined}
-              onChange={(model) =>
-                saveCompaction({
-                  ...compaction,
-                  newSessionModel: model ? { mode: 'custom', model } : { mode: 'main' },
-                })
-              }
-            />
-          )}
-        </PropertyRow>
-        <PropertyRow
-          label="压缩最多等待"
-          tip="到时间还没整理完，就带着一句说明直接开新会话，之前的内容由智能体按需翻聊天记录。"
-        >
-          {compaction === undefined ? (
-            <Skeleton width={160} height={28} />
-          ) : (
-            <Select
-              aria-label="压缩最多等待"
-              disabled={compactionSaving}
-              value={String(compaction.timeoutSeconds)}
-              options={
-                COMPACTION_WAIT_OPTIONS.some((option) => option.value === String(compaction.timeoutSeconds))
-                  ? COMPACTION_WAIT_OPTIONS
-                  : [
-                      ...COMPACTION_WAIT_OPTIONS,
-                      { value: String(compaction.timeoutSeconds), label: `${compaction.timeoutSeconds} 秒` },
-                    ]
-              }
-              onValueChange={(value) => saveCompaction({ ...compaction, timeoutSeconds: Number(value) })}
-            />
-          )}
-        </PropertyRow>
-      </PropertyList>
+            ) : (
+              <Skeleton width={240} height={28} />
+            )}
+          </PropertyRow>
+        </PropertyList>
+      </PropertyGroup>
+      <PropertyGroup title="DSH 上下文压缩">
+        <PropertyList>
+          <PropertyRow
+            label="闲置压缩阈值"
+            width="sm"
+            description="建议 30%–60%。数值越高，闲置后越少触发压缩。"
+            tip="会话闲置满 6 小时后，下次唤醒时，上下文占用达到此比例才会先压缩并开启新会话；低于此比例则继续原会话。上下文接近容量上限时仍会自动压缩。"
+          >
+            {compaction === undefined ? (
+              <Skeleton width={160} height={28} />
+            ) : (
+              <div className={styles.inlineForm}>
+                <Input
+                  aria-label="闲置压缩阈值（%）"
+                  type="number"
+                  min={1}
+                  max={100}
+                  step={1}
+                  value={idleThreshold}
+                  disabled={compactionSaving}
+                  onChange={(event) => setIdleThreshold(event.target.value)}
+                  onBlur={saveIdleThreshold}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      event.currentTarget.blur()
+                    }
+                  }}
+                />
+                <span aria-hidden="true">%</span>
+              </div>
+            )}
+          </PropertyRow>
+          <PropertyRow
+            label="开新会话时的压缩模型"
+            layout="stacked"
+            tip="开新会话需要摘要时，使用此模型整理上一段对话。选择更快的模型可缩短等待时间。智能体可以单独指定。"
+          >
+            {compaction === undefined ? (
+              <Skeleton width={320} height={28} />
+            ) : (
+              <CompactionModelField
+                label="开新会话时的压缩模型"
+                disabled={compactionSaving}
+                followLabel="跟随智能体的主模型"
+                value={compaction.newSessionModel.mode === 'custom' ? compaction.newSessionModel.model : undefined}
+                onChange={(model) =>
+                  saveCompaction({
+                    ...compaction,
+                    newSessionModel: model ? { mode: 'custom', model } : { mode: 'main' },
+                  })
+                }
+              />
+            )}
+          </PropertyRow>
+          <PropertyRow
+            label="压缩最多等待"
+            tip="到时间还没整理完，就带着一句说明直接开新会话，之前的内容由智能体按需翻聊天记录。"
+          >
+            {compaction === undefined ? (
+              <Skeleton width={160} height={28} />
+            ) : (
+              <Select
+                aria-label="压缩最多等待"
+                disabled={compactionSaving}
+                value={String(compaction.timeoutSeconds)}
+                options={
+                  COMPACTION_WAIT_OPTIONS.some((option) => option.value === String(compaction.timeoutSeconds))
+                    ? COMPACTION_WAIT_OPTIONS
+                    : [
+                        ...COMPACTION_WAIT_OPTIONS,
+                        { value: String(compaction.timeoutSeconds), label: `${compaction.timeoutSeconds} 秒` },
+                      ]
+                }
+                onValueChange={(value) => saveCompaction({ ...compaction, timeoutSeconds: Number(value) })}
+              />
+            )}
+          </PropertyRow>
+        </PropertyList>
+      </PropertyGroup>
+      <SubConversations />
     </>
   )
 }
@@ -858,19 +963,20 @@ function SubConversations() {
   }
   return (
     <>
-      <SectionHead title="子对话" />
-      <PropertyList>
-        <PropertyRow
-          label="结束后保留"
-          tip="智能体开的子对话和验证扩展时开的子对话，结束后在频道下保留多久；到期后连同记录一起删除。"
-        >
-          {retention === undefined ? (
-            <Skeleton width={260} height={28} />
-          ) : (
-            <Segmented label="结束后保留" value={retention} onChange={change} options={RETENTION_OPTIONS} />
-          )}
-        </PropertyRow>
-      </PropertyList>
+      <PropertyGroup title="子对话">
+        <PropertyList>
+          <PropertyRow
+            label="结束后保留"
+            tip="智能体开的子对话和验证扩展时开的子对话，结束后在频道下保留多久；到期后连同记录一起删除。"
+          >
+            {retention === undefined ? (
+              <Skeleton width={260} height={28} />
+            ) : (
+              <Segmented label="结束后保留" value={retention} onChange={change} options={RETENTION_OPTIONS} />
+            )}
+          </PropertyRow>
+        </PropertyList>
+      </PropertyGroup>
     </>
   )
 }

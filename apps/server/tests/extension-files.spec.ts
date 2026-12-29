@@ -359,7 +359,7 @@ describe('downloads into work files', () => {
       { ...backends, download, downloadLimitBytes: () => 2 * MiB },
     )
     await expect(lowered.files.fromUrl('https://media.example.com/big.mp4')).rejects.toThrow(
-      '文件超过扩展下载上限 2 MB。可以请管理员在「设置 → 存储 → 扩展下载上限」调高（最多 5 GB）。',
+      '文件超过扩展下载上限 2 MB。可以请管理员在「设置 → 存储与备份 → 扩展下载上限」调高（最多 5 GB）。',
     )
     const full = createNxtHostService(
       { ...binding(roomA.id, { ...capabilities, files: { tempQuotaBytes: 2 * MiB } }), sdk: 15 },
@@ -388,7 +388,7 @@ describe('downloads into work files', () => {
       downloadLimitBytes: () => 16 * MiB,
     })
     await expect(lowered.http.fetch('https://media.example.com/big.mp4')).rejects.toThrow(
-      '管理员在「设置 → 存储 → 扩展下载上限」把扩展下载上限设为 16 MB',
+      '管理员在「设置 → 存储与备份 → 扩展下载上限」把扩展下载上限设为 16 MB',
     )
     expect(limits).toEqual([32 * MiB, 16 * MiB])
   })

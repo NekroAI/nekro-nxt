@@ -589,7 +589,8 @@ export const CompactionSettingsSchema = z
       z.object({ mode: z.literal('custom'), model: AgentModelSchema }).strict(),
     ]),
     /** Past this the new session starts with a fallback note instead of a summary. */
-    timeoutSeconds: z.number().int().min(30).max(900),
+    timeoutSeconds: z.number().int().min(15).max(900),
+    engineHandoff: z.enum(['quick', 'summary', 'fresh']).optional(),
   })
   .strict()
 
@@ -1214,7 +1215,11 @@ export const ChannelRuntimeProjectionSchema = z
     summary: z.string(),
     /** A compaction under way: inside the current session, or before a new session opens. */
     compaction: z
-      .object({ kind: z.enum(['in-session', 'new-session']), startedAt: z.number().int().nonnegative() })
+      .object({
+        kind: z.enum(['in-session', 'new-session']),
+        startedAt: z.number().int().nonnegative(),
+        wait: z.object({ id: z.uuid(), model: NonEmptyStringSchema, deadline: z.number().int() }).strict().optional(),
+      })
       .strict()
       .optional(),
     /** The last compaction started by hand that failed, until another one starts. */
@@ -3828,6 +3833,8 @@ export const HostApiContracts = {
         .object({
           state: z.literal('signed-in'),
           account: NonEmptyStringSchema,
+          checkedAt: z.number().int().optional(),
+          stale: z.boolean().optional(),
           quotas: z
             .array(
               z
@@ -4070,6 +4077,14 @@ export const HostApiContracts = {
     /** Empty selects the known platform name for an external channel. */
     request: z.object({ displayName: z.string().trim().max(120) }).strict(),
     response: z.object({ channelId: ChannelIdSchema, displayName: z.string().trim().min(1).max(120) }).strict(),
+    error: HostApiErrorSchema,
+  }),
+  skipHandoffSummary: defineContract({
+    method: 'POST',
+    path: '/api/channels/:channelId/skip-handoff',
+    params: channelParam,
+    request: z.object({ id: z.uuid() }).strict(),
+    response: z.object({ skipped: z.boolean() }).strict(),
     error: HostApiErrorSchema,
   }),
   getChannelRuntime: defineContract({

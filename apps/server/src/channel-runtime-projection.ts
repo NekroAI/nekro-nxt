@@ -181,6 +181,7 @@ export interface ChannelRuntimeProjectionInput {
   readonly performanceTotals?: RuntimePerformanceTotals
   readonly events: readonly RuntimeProjectionEvent[]
   /** Set while the channel waits for a compaction summary before its new session opens. */
+  readonly handoffWait?: NonNullable<ChannelRuntimeProjection['compaction']>['wait']
   readonly newSessionCompactionStartedAt?: number
   /** The last compaction started by hand that failed. */
   readonly compactionFailure?: ChannelRuntimeProjection['compactionFailure']
@@ -805,7 +806,11 @@ export const projectChannelRuntime = (input: ChannelRuntimeProjectionInput): Cha
   }
   const compaction =
     input.newSessionCompactionStartedAt !== undefined
-      ? { kind: 'new-session' as const, startedAt: input.newSessionCompactionStartedAt }
+      ? {
+          kind: 'new-session' as const,
+          startedAt: input.newSessionCompactionStartedAt,
+          ...(input.handoffWait ? { wait: input.handoffWait } : {}),
+        }
       : inSessionCompactionAt !== undefined && input.sessionStatus === 'running'
         ? { kind: 'in-session' as const, startedAt: inSessionCompactionAt }
         : undefined

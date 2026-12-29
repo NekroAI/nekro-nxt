@@ -447,6 +447,12 @@ export class NekroRuntime {
       extensions: (agentId) => this.#extensionCommands(agentId),
       governance: () => this.#commandGovernance,
       compactionThreshold: () => this.host,
+      engine: {
+        quota: () => this.sessions.quota(),
+        fallback: (id) => this.host.modelFallbackOf(id)?.model,
+        occupancy: (id) => this.sessions.snapshot(id)?.occupancy ?? this.host.sessionRuntimeMetrics(id)?.occupancy,
+        compacting: (id) => this.host.newSessionCompactionStartedAt(id) !== undefined,
+      },
       botMemberId: (event) =>
         commandBotMember(event, {
           core: this.core,

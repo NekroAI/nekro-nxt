@@ -119,7 +119,9 @@ export class AcpChannel {
           (e.source === 'channel-event' ? !queued.has(e.sourceId) : e.state === 'sent'),
       )
       .map((e) => historyEntryLine(this.repository, e, this.members).slice(0, 500))
-    const summary = [input.previousHandoff?.summary, ...excerpts].filter(Boolean).join('\n').slice(-6000)
+    const previous = input.previousHandoff?.summary.slice(-2000)
+    const recent = excerpts.join('\n').slice(-(6000 - (previous?.length ?? 0) - 1))
+    const summary = [previous, recent].filter(Boolean).join('\n')
     return { summary: summary || '没有可交接的频道发言。', provider: 'nekro-nxt', model: 'channel-excerpt' }
   }
 

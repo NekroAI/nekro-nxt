@@ -1,3 +1,4 @@
+import type { CommandEngine } from './usage.js'
 import { randomUUID } from 'node:crypto'
 import {
   commandNameOf,
@@ -38,6 +39,7 @@ export interface CommandServiceOptions {
   readonly governance?: () => CommandGovernancePort | undefined
   /** The conversation overrides behind `/threshold`. */
   readonly compactionThreshold?: () => CompactionThresholdPort | undefined
+  readonly engine?: CommandEngine
 }
 
 const LIMIT_REPORT_INTERVAL_MS = 60_000
@@ -82,6 +84,7 @@ export class CommandService implements CommandGate {
       replies: this.#replies,
       channels: options.channels,
       running: options.running,
+      ...(options.engine ? { engine: options.engine } : {}),
       now: options.now,
       publish,
       ...(options.observer === undefined ? {} : { observer: options.observer }),

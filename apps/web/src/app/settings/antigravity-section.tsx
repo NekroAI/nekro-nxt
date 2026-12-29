@@ -13,7 +13,9 @@ import {
   PropertyList,
   PropertyRow,
   Skeleton,
+  Select,
 } from '../../ui-kit/index.js'
+import { effortName } from '../agents/effort-slider.js'
 import { SectionHead } from './section-head.js'
 import styles from './settings.module.css'
 
@@ -205,7 +207,14 @@ export function AntigravitySection() {
         <>
           <PropertyGroup title="剩余额度">
             <PropertyList>
-              <PropertyRow label="账号额度" description="查询额度不消耗模型用量。">
+              <PropertyRow
+                label="账号额度"
+                description={
+                  signedIn.checkedAt
+                    ? (signedIn.stale ? '查询失败，显示上次结果 · ' : '更新于 ') + time(new Date(signedIn.checkedAt))
+                    : '查询额度不消耗模型用量。'
+                }
+              >
                 <Button
                   disabled={!!busy}
                   busy={busy === 'usage'}
@@ -226,6 +235,7 @@ export function AntigravitySection() {
               {signedIn.quotas?.length === 0 && <PropertyRow label="Google 暂未提供额度明细。" />}
             </PropertyList>
           </PropertyGroup>
+          <EngineDiagnostics key={signedIn.account} />
           <PropertyGroup title="使用账号">
             <PropertyList>
               <PropertyRow
@@ -257,5 +267,62 @@ export function AntigravitySection() {
         </>
       )}
     </>
+  )
+}
+
+function EngineDiagnostics() {
+  const [options, setOptions] = useState<HostApiResponse<'antigravityOptions'>>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function check(model?: string) {
+    setBusy(true)
+    setError('')
+    try {
+      setOptions(await callHostApi(HostApiContracts.antigravityOptions, {}, { ...(model ? { model } : {}) }))
+    } catch (e) {
+      setOptions(undefined)
+      setError(e instanceof Error ? e.message : '连接失败，请稍后重试。')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <PropertyGroup title="引擎连接">
+      <PropertyList>
+        <PropertyRow
+          label="模型与能力"
+          badge={options && !busy ? <Chip tone="ok">已连接</Chip> : undefined}
+          description="检查连接并读取可用模型。这里的选择只用于查看能力。"
+        >
+          <Button busy={busy} onClick={() => void check()}>
+            检查连接
+          </Button>
+        </PropertyRow>
+        {error && <PropertyRow label="连接失败" description={error} />}
+        {options && (
+          <>
+            <PropertyRow label="可用模型" layout="stacked">
+              <Select
+                aria-label="可用模型"
+                value={options.model}
+                disabled={busy}
+                onValueChange={(value) => void check(value)}
+                options={options.models.map((value) => ({ value, label: value }))}
+              />
+            </PropertyRow>
+            <PropertyRow label="思考强度">
+              {options.efforts.map((id) => effortName({ id, name: id })).join('、') || '模型默认'}
+            </PropertyRow>
+            <PropertyRow label="输入类型">
+              {['文本', ...(options.image ? ['图片'] : []), ...(options.audio ? ['音频'] : [])].join('、')}
+            </PropertyRow>
+          </>
+        )}
+        <PropertyRow
+          label="频道工具"
+          description="支持发送消息、查询历史和记录笔记。DSH 插件工具、备用模型和子对话在此引擎下不可用。"
+        />
+      </PropertyList>
+    </PropertyGroup>
   )
 }

@@ -12,7 +12,7 @@ const keyOf = (model: AgentFallbackModel) => agentModelKey({ provider: model.pro
 
 /**
  * Models the agent switches to, in order, when its main model has used up its quota or keeps failing. They are saved
- * with the rest of the agent; how long a failed model is passed over is set in 设置 → 模型.
+ * with the rest of the agent; how long a failed model is passed over is set in 设置 → 运行引擎 → DSH.
  */
 export function FallbackModelRows({ draft, update }: { readonly draft: AgentDraft; readonly update: DraftUpdate }) {
   const models = useProductStore((state) => state.models)
@@ -28,7 +28,7 @@ export function FallbackModelRows({ draft, update }: { readonly draft: AgentDraf
     <>
       <PropertyRow
         label="备用模型"
-        tip="主模型额度用完，或持续限流、出错时，按顺序改用这些模型；之后收到新消息时，主模型恢复了就换回去。多久后再试主模型在「设置 → 模型」中调整。"
+        tip="主模型额度用完，或持续限流、出错时，按顺序改用这些模型；之后收到新消息时，主模型恢复了就换回去。多久后再试主模型在「设置 → 运行引擎 → DSH」中调整。"
         description={fallbacks.length === 0 ? '主模型出错时照常报错' : undefined}
       >
         <Button

@@ -34,6 +34,14 @@ const BUILTIN_HANDLERS: readonly Omit<RegisteredCommand, 'fullName' | 'source'>[
   },
   {
     definition: define({
+      name: 'usage',
+      description: '查看当前智能体使用的账号剩余额度和重置时间，结果会发到当前频道',
+      minimumPermission: 'channel-admin',
+    }),
+    invoke: async (_context, host) => textResult(await host.usageText()),
+  },
+  {
+    definition: define({
       name: 'stop',
       description: '停止当前轮次，保留上下文；之后的新消息仍会触发回应',
       minimumPermission: 'channel-admin',

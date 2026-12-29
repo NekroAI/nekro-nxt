@@ -322,11 +322,18 @@ export interface AgentSessionDriver {
   createHandoffSummary(input: {
     readonly dshSessionId: string
     readonly episode: EpisodeRecord
+    readonly sourceClosed?: boolean
+    readonly targetRevision?: AgentRevisionRecord
     readonly revision: AgentRevisionRecord
     readonly sourceEvents: readonly ChannelEventRecord[]
     readonly previousHandoff?: EpisodeHandoffRecord
     readonly generatedAt: number
-  }): Promise<{ readonly summary: string; readonly provider: string; readonly model: string }>
+  }): Promise<{
+    readonly summary: string
+    readonly provider: string
+    readonly model: string
+    readonly omitRecentEvents?: boolean
+  }>
   cancelSession(dshSessionId: string, reason: EpisodeCloseReason): Promise<void>
   /** Aborts the live turn but keeps the Session and its admitted-but-unconsumed input. */
   interruptTurn(
@@ -1889,17 +1896,21 @@ export class ChannelRuntime {
             .map((sourceEvent) => [sourceEvent.id, sourceEvent]),
         ).values(),
       ]
-      const recentEvents = this.#runtimeRepository.listAdmittedEvents(episode.id, HANDOFF_RECENT_EVENT_LIMIT)
+      let recentEvents = this.#runtimeRepository.listAdmittedEvents(episode.id, HANDOFF_RECENT_EVENT_LIMIT)
       const previousHandoff = this.#runtimeRepository.getEpisodeHandoffTo(episode.id)
       const handoffCreatedAt = this.#timestamp()
       const previousRevision = this.#coreRepository.getAgentRevision(episode.agentRevisionId)
       if (!previousRevision) throw new Error(`Episode Agent Revision no longer exists: ${episode.agentRevisionId}`)
+      const current = this.#coreRepository.getAgent(episode.agentId)
+      if (!current) throw new Error(`Episode agent no longer exists: ${episode.agentId}`)
       let summary = deterministicHandoffFallback(episode, previousRevision, sourceEvents)
       try {
         summary = await this.#sessionDriver.createHandoffSummary({
           dshSessionId: episode.dshSessionId,
           episode,
           revision: previousRevision,
+          targetRevision: current.revision,
+          sourceClosed: true,
           sourceEvents,
           ...(previousHandoff === undefined ? {} : { previousHandoff }),
           generatedAt: handoffCreatedAt,
@@ -1907,8 +1918,7 @@ export class ChannelRuntime {
       } catch {
         // Reset must recover even when the independent summary request fails.
       }
-      const current = this.#coreRepository.getAgent(episode.agentId)
-      if (!current) throw new Error(`Episode agent no longer exists: ${episode.agentId}`)
+      if (summary.omitRecentEvents) recentEvents = []
       const nextEpisode: EpisodeRecord = {
         id: EpisodeIdSchema.parse(`eps_${this.#nextUlid()}`),
         channelId: episode.channelId,
@@ -2271,7 +2281,7 @@ export class ChannelRuntime {
           .map((sourceEvent) => [sourceEvent.id, sourceEvent]),
       ).values(),
     ]
-    const recentEvents = this.#runtimeRepository.listAdmittedEvents(episode.id, HANDOFF_RECENT_EVENT_LIMIT)
+    let recentEvents = this.#runtimeRepository.listAdmittedEvents(episode.id, HANDOFF_RECENT_EVENT_LIMIT)
     const previousHandoff = this.#runtimeRepository.getEpisodeHandoffTo(episode.id)
     const handoffCreatedAt = this.#timestamp()
     let summary = deterministicHandoffFallback(episode, previousRevision, sourceEvents)
@@ -2280,6 +2290,7 @@ export class ChannelRuntime {
         dshSessionId: episode.dshSessionId,
         episode,
         revision: previousRevision,
+        targetRevision: current.revision,
         sourceEvents,
         ...(previousHandoff === undefined ? {} : { previousHandoff }),
         generatedAt: handoffCreatedAt,
@@ -2288,6 +2299,7 @@ export class ChannelRuntime {
       // A handoff is advisory. Summary generation and projection failures must not block the Session switch.
     }
 
+    if (summary.omitRecentEvents) recentEvents = []
     const nextEpisode: EpisodeRecord = {
       id: EpisodeIdSchema.parse(`eps_${this.#nextUlid()}`),
       channelId: episode.channelId,

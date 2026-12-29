@@ -13,6 +13,7 @@ export interface CommandRunCapabilities {
   /** Usage and examples of one command, or the list of everything the caller may run. */
   help(target: string | undefined): CommandResult
   statusText(): string
+  usageText(): Promise<string>
   /** Pauses the channel; also stops the current turn. */
   pause(): Promise<{ readonly changed: boolean; readonly stopped: boolean }>
   resume(): Promise<{ readonly changed: boolean }>

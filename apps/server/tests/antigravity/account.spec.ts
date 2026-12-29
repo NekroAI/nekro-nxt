@@ -32,7 +32,9 @@ function fixture() {
     logged = code === 'example'
     return Promise.resolve({ ok: logged, stdout: '', stderr: logged ? '' : 'private ' + code })
   })
+  const reads = vi.fn()
   const service = new AntigravityAccount((command) => {
+    if (command === 'usage') reads()
     if (command === 'logout') logged = false
     const ok = command !== 'status' || logged
     return Promise.resolve({
@@ -55,7 +57,7 @@ function fixture() {
     if (view.state !== 'pending') throw Error('Expected a pending authorization')
     return view.id
   }
-  return { start, service, stop, submit }
+  return { start, service, stop, submit, reads }
 }
 afterEach(() => {
   vi.useRealTimers()
@@ -85,7 +87,7 @@ it('keeps a single-use authorization and checks the current account before logou
   await expect(service.request({ action: 'finish', id, code: 'example' })).rejects.toThrow('已结束')
   expect(submit).toHaveBeenCalledTimes(1)
   await expect(service.request({ action: 'logout', account: 'other@example.invalid' })).rejects.toThrow('账号已变化')
-  expect(await service.request({ action: 'usage', account })).toEqual({
+  expect(await service.request({ action: 'usage', account })).toMatchObject({
     state: 'signed-in',
     account,
     quotas: [{ group: '示例', name: '每周额度', remaining: 0.25, reset: '2030-01-01T08:00:00Z' }],
@@ -106,4 +108,25 @@ it('expires, cancels and disposes pending logins and does not echo CLI errors', 
   await start()
   await service.dispose()
   expect(stop).toHaveBeenCalledTimes(3)
+})
+
+it('shares quota reads for sixty seconds, refreshes manually and clears the cache on sign-out', async () => {
+  vi.useFakeTimers()
+  const { service, start, reads } = fixture()
+  await service.request({ action: 'finish', id: await start(), code: 'example' })
+  const [first, second] = await Promise.all([service.quota(), service.quota()])
+  expect(first).toEqual(second)
+  expect(first).not.toHaveProperty('account')
+  await service.quota()
+  expect(reads).toHaveBeenCalledTimes(1)
+  await service.request({ action: 'usage', account })
+  expect(reads).toHaveBeenCalledTimes(2)
+  vi.advanceTimersByTime(61000)
+  reads.mockImplementationOnce(() => {
+    throw Error('unavailable')
+  })
+  expect((await service.quota())?.stale).toBe(true)
+  await service.request({ action: 'logout', account })
+  expect(await service.quota()).toBeUndefined()
+  await service.dispose()
 })

@@ -914,7 +914,7 @@ export function AddModelProviderForm({ onSaved }: { readonly onSaved?: () => voi
     )
   }
   if (settings.providers.length === 0) {
-    return <Banner tone="info">没有可配置的供应商，请到「设置 → 模型」添加。</Banner>
+    return <Banner tone="info">没有可配置的供应商，请到「设置 → 运行引擎 → DSH」添加。</Banner>
   }
 
   return (

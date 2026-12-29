@@ -379,7 +379,12 @@ export function Conversation({
             ),
           )}
           {runtime?.compaction ? (
-            <CompactionRow agent={agent} kind={runtime.compaction.kind} startedAt={runtime.compaction.startedAt} />
+            <CompactionRow
+              key={runtime.compaction.wait?.id}
+              agent={agent}
+              channelId={channel.id}
+              {...runtime.compaction}
+            />
           ) : null}
           {compactionFailure ? (
             <CompactionFailedRow agent={agent} message={compactionFailure.message} onReset={setReset} />

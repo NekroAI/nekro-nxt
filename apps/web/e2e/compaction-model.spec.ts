@@ -47,6 +47,11 @@ for (const width of [375, 1440]) {
     await page.getByRole('combobox', { name: '压缩最多等待', exact: true }).click()
     await page.getByRole('option', { name: '5 分钟', exact: true }).click()
     await expect.poll(() => saved.at(-1)).toMatchObject({ timeoutSeconds: 300 })
+    await page.getByRole('radio', { name: '全新会话' }).click()
+    await expect.poll(() => saved.at(-1)).toMatchObject({ engineHandoff: 'fresh' })
+    await page.getByRole('combobox', { name: '压缩最多等待' }).click()
+    await page.getByRole('option', { name: '15 秒' }).click()
+    await expect.poll(() => saved.at(-1)).toMatchObject({ engineHandoff: 'fresh', timeoutSeconds: 15 })
     await page.screenshot({ path: `.local/compaction-settings-${width}.png`, animations: 'disabled' })
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     expect(failures).toEqual([])
@@ -66,7 +71,7 @@ for (const width of [375, 1440]) {
     const inSession = page.getByRole('combobox', { name: '会话内压缩', exact: true })
     const newSession = page.getByRole('combobox', { name: '开新会话时压缩', exact: true })
     await expect(inSession).toHaveText('跟随主模型')
-    await expect(newSession).toHaveText('跟随默认（设置 → 聊天）')
+    await expect(newSession).toHaveText('跟随默认（设置 → 会话与上下文）')
     // Only a different model or thinking level costs the cache.
     await expect(page.getByText('和主模型或思考强度不同时，用不上模型的缓存。')).toHaveCount(0)
     await inSession.click()
@@ -213,4 +218,43 @@ test('the conversation says when the agent is compacting before a new session', 
   )
   await page.goto(`/channels/${targetChannelId}`)
   await expect(page.getByText('正在压缩上一段对话，完成后开始新会话')).toBeVisible()
+})
+
+test('shows the current handoff deadline and skips only its summary', async ({ page }) => {
+  const id = 'f0000000-0000-4000-8000-000000000003'
+  let skipped = false
+  await page.route('**/api/channels/*/runtime', (route) =>
+    route.fulfill({
+      json: {
+        cursor: { epoch: 'fixture', sequence: 0 },
+        channelId: targetChannelId,
+        agentId: targetAgentId,
+        phase: 'compacting',
+        summary: '正在整理',
+        pendingInjectCount: 0,
+        turns: [],
+        compaction: {
+          kind: 'new-session',
+          startedAt: Date.now(),
+          wait: { id, model: '星图', deadline: Date.now() + 60000 },
+        },
+      },
+    }),
+  )
+  await page.route('**/api/channels/*/skip-handoff', (route) => {
+    skipped = HostApiContracts.skipHandoffSummary.parseRequest(route.request().postDataJSON()).id === id
+    return route.fulfill({ json: { skipped } })
+  })
+  await page.goto('/channels/' + targetChannelId)
+  await expect(page.getByText('正在压缩 · 星图')).toBeVisible()
+  await expect(page.getByText(/剩余 \d+ 秒/)).toBeVisible()
+  await page.screenshot({ path: '.local/engine-skip.png', animations: 'disabled' })
+  await page.getByRole('button', { name: '跳过并继续' }).click()
+  await expect.poll(() => skipped).toBe(true)
+})
+test('message pacing is accessible separately from context settings', async ({ page }) => {
+  await page.route('**/api/settings/message-pacing', (route) => route.fulfill({ json: { pacing: 'normal' } }))
+  await page.goto('/settings/messages')
+  await expect(page.getByRole('radiogroup', { name: '连发间隔' })).toBeVisible()
+  await page.screenshot({ path: '.local/engine-messages.png', animations: 'disabled' })
 })

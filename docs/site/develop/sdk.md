@@ -65,7 +65,7 @@ npm i -D @nekro-nxt/extension-sdk
 | `prompt` | 往智能体的提示词里加固定段落或每轮刷新的动态上下文 | `context` |
 | `logger` | 写运行日志，在「日志」里按来源查看 | 无 |
 
-本机层（factory 参数里的 `nxt`）还有 `models`：用「设置 → 模型」里的模型完成页面发起的任务，需要在 `permissions.host` 里声明 `models`。
+本机层（factory 参数里的 `nxt`）还有 `models`：用「设置 → 运行引擎 → DSH」里的模型完成页面发起的任务，需要在 `permissions.host` 里声明 `models`。
 
 工具的 `execute(args, { signal, progress })` 可以响应取消、报告进度；`timeoutSeconds` 设 1–900 秒的超时。工具结果可以返回图片 `{ type: 'image', assetId, label }`，交给有视觉能力的模型。
 

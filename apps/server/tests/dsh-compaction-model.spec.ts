@@ -218,6 +218,18 @@ describe('compaction into a new session', () => {
     expect(f.summaryCalls()[0]?.model).toBe('later-model')
   })
 
+  it('skips only the matching summary and retires its progress immediately', async () => {
+    const f = await fixture({})
+    f.model.hang = true
+    const pending = f.summarize()
+    const wait = f.host.handoffWait(f.channel.id)!
+    expect(wait.model).toBe('chat-model')
+    expect(f.host.skipHandoffSummary(f.channel.id, 'old')).toBe(false)
+    expect(f.host.skipHandoffSummary(f.channel.id, wait.id)).toBe(true)
+    expect((await pending).summary).toContain('没能整理出压缩记录')
+    expect(f.host.handoffWait(f.channel.id)).toBeUndefined()
+    expect(f.host.skipHandoffSummary(f.channel.id, wait.id)).toBe(false)
+  })
   it('stops waiting at the configured limit and shows the channel as compacting meanwhile', async () => {
     const f = await fixture({ settings: { ...DEFAULT_COMPACTION_SETTINGS, timeoutSeconds: 0.2 } })
     f.model.hang = true

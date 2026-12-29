@@ -127,7 +127,15 @@ for (const width of [375, 1440]) {
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     const fits = async () =>
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-    await page.goto('/settings/antigravity')
+    await page.route('**/api/antigravity/options', (route) =>
+      route.fulfill({
+        json: { model: '星图', models: ['星图', '云海'], efforts: ['low', 'high'], image: true, audio: false },
+      }),
+    )
+    await page.goto('/settings/models')
+    await expect(page.getByRole('radiogroup', { name: '运行引擎' })).toBeVisible()
+    await page.screenshot({ path: '.local/engines-' + width + '.png', animations: 'disabled' })
+    await page.getByRole('radio', { name: 'Antigravity' }).click()
     await button('登录 Antigravity').click()
     await expect(button('完成登录')).toBeDisabled()
     await expect(page.locator('#agy-code')).toHaveAttribute('type', 'password')
@@ -142,6 +150,8 @@ for (const width of [375, 1440]) {
     await expect(page.getByText(account, { exact: false })).toBeVisible()
     await button('查询额度').click()
     await expect(page.getByText('75.6%')).toBeVisible()
+    await button('检查连接').click()
+    await expect(page.getByRole('combobox', { name: '可用模型' })).toHaveText('星图')
     await page.screenshot({ path: '.local/agy-quotas-' + width + '.png', animations: 'disabled' })
     await fits()
     await button('退出登录').click()

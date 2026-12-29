@@ -95,7 +95,7 @@ export const addonsFixture = (
         addonProvider({
           id: 'cloud',
           title: '云端',
-          summary: '用「设置 → 模型」里的供应商识别，按供应商的价格计费。',
+          summary: '用「设置 → 运行引擎 → DSH」里的供应商识别，按供应商的价格计费。',
           state: 'needs-config',
           source: 'cloud',
           resources: { notes: ['语言和速度取决于供应商'] },
