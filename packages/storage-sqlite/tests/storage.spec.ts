@@ -1978,6 +1978,63 @@ describe('relations, admissions and outbox', () => {
     }
   })
 
+  it('stores a large admission in order and rolls back if an event link fails', async () => {
+    const { database, repository, core, connection } = await createFixture()
+    try {
+      const agent = createAgent(core)
+      const channel = core.createChannel({
+        connectionId: connection.id,
+        platformChannelId: 'large-admission',
+        kind: 'internal',
+      })
+      const eventCount = 11_000
+      database.db.run(sql`
+        WITH RECURSIVE sequence(n) AS (
+          SELECT 1 UNION ALL SELECT n + 1 FROM sequence WHERE n < ${eventCount}
+        )
+        INSERT INTO channel_events
+          (id, logical_message_id, channel_id, kind, parts, source_timestamp, received_at, dedupe_key, search_text)
+        SELECT 'evt_LARGE' || n, 'msg_LARGE' || n, ${channel.id}, 'message-created', '[]', n, n, 'large-' || n, ''
+        FROM sequence
+      `)
+      const eventIds = Array.from({ length: eventCount }, (_, index) =>
+        ChannelEventIdSchema.parse(`evt_LARGE${index + 1}`),
+      )
+      const episodeId = EpisodeIdSchema.parse('eps_LARGEADMISSION')
+      repository.createEpisode({
+        id: episodeId,
+        channelId: channel.id,
+        agentId: agent.definition.id,
+        agentRevisionId: agent.revision.id,
+        status: 'opening',
+        openedAtEventId: ChannelEventIdSchema.parse('evt_LARGE1'),
+        createdAt: 1,
+      })
+
+      const admission = {
+        id: AdmissionIdSchema.parse('adm_LARGEADMISSION'),
+        episodeId,
+        eventIds,
+        mode: 'followup',
+        state: 'pending',
+        createdAt: 2,
+      } as const
+      repository.createAdmission(admission)
+      expect(repository.listRecoverableAdmissions(episodeId)).toEqual([admission])
+
+      expect(() =>
+        repository.createAdmission({
+          ...admission,
+          id: AdmissionIdSchema.parse('adm_LARGEADMISSIONFAILED'),
+          eventIds: [...eventIds, ChannelEventIdSchema.parse('evt_MISSING')],
+        }),
+      ).toThrow('FOREIGN KEY constraint failed')
+      expect(repository.listRecoverableAdmissions(episodeId)).toEqual([admission])
+    } finally {
+      database.close()
+    }
+  })
+
   it('covers episode lifecycle conflicts, admissions, handoff links, and recovery queries', async () => {
     const { database, repository, core, connection } = await createFixture()
     try {
