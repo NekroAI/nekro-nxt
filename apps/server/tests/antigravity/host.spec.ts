@@ -10,6 +10,8 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { ANTIGRAVITY_ENGINE, EpisodeIdSchema, HostApiContracts } from '@nekro-nxt/contracts'
 import { FAKE_ADAPTER_CAPABILITIES } from '@nekro-nxt/test-harness'
 import { expect, it, vi } from 'vitest'
+import sharp from 'sharp'
+import { createChannelAssetFromBytes } from '../../src/index.js'
 import { NekroRuntime } from '../../src/bootstrap.js'
 import { createNekroHostApi } from '../../src/host-api.js'
 import { ExtensionSessionMountError } from '../../src/persistent-extension-mounts.js'
@@ -116,6 +118,15 @@ it('routes an agent through the real server, an internal channel and a group ada
         expect(JSON.stringify(catalog.content)).toContain('glob')
         expect(JSON.stringify(catalog.content)).not.toContain('bash')
         expect(JSON.stringify(catalog.content)).not.toContain('web_search')
+        const describe = async (name: string) =>
+          JSON.stringify((await mcp.callTool({ name: 'list_nxt_tools', arguments: { name } })).content)
+        expect(await describe('asset_read_text')).toContain('offset')
+        expect(await describe('conversation_history_read')).toContain('beforeSourceId')
+        expect(await describe('call_nxt_tool')).toContain('args')
+        expect(await describe('schedule_create')).toContain('delayMinutes')
+        const wrong = await mcp.callTool({ name: 'call_nxt_tool', arguments: { name: 'star_probe', parameters: {} } })
+        expect(wrong.isError).toBe(true)
+        expect(JSON.stringify(wrong.content)).toContain('args')
         const legacy = await mcp.callTool({
           name: 'call_nxt_tool',
           arguments: { name: 'web_search', args: { query: '星图' } },
@@ -124,6 +135,17 @@ it('routes an agent through the real server, an internal channel and a group ada
         expect(JSON.stringify(legacy.content)).toContain('search_web')
         const probe = await mcp.callTool({ name: 'call_nxt_tool', arguments: { name: 'star_probe', args: {} } })
         expect(JSON.stringify(probe.content)).toContain('北斗观测')
+        if (requests === 1) {
+          expect(probe.content).toMatchObject([
+            { type: 'text', text: '北斗观测' },
+            { type: 'text', text: '候选一' },
+            { type: 'image', mimeType: 'image/png' },
+          ])
+          const image = probe.content[2]
+          expect(image?.type === 'image' && image.data.startsWith('iVBOR')).toBe(true)
+        } else if (requests === 2) {
+          expect(JSON.stringify(probe.content)).toContain('图片暂时读不到')
+        }
         const file = await mcp.callTool({
           name: 'call_nxt_tool',
           arguments: { name: 'asset_create', args: { encoding: 'utf8', content: '虚构的摘录' } },
@@ -247,10 +269,18 @@ it('routes an agent through the real server, an internal channel and a group ada
       })
       expect(agentResponse.status).toBe(201)
       const created = HostApiContracts.createAgent.parseResponse(await agentResponse.json())
+      const { assetId } = await createChannelAssetFromBytes({
+        channelId: created.channelId,
+        assets: runtime.repository,
+        assetService: runtime.assetService,
+        bytes: await sharp({ create: { width: 24, height: 12, channels: 3, background: '#205590' } })
+          .png()
+          .toBuffer(),
+      })
       const content = materializeImportedRevision({
         manifest: {
           schemaVersion: 7,
-          requires: { sdk: 12 },
+          requires: { sdk: 14 },
           extensionId: 'ext_STARPROBE',
           revisionId: 'xrv_STARPROBEONE',
           entrypoints: { host: 'source/host.ts' },
@@ -270,7 +300,7 @@ it('routes an agent through the real server, an internal channel and a group ada
           host: `export default ({harness})=>({inject:['tools','nxt'],apply(ctx){
             ctx.nxt.prompt.static('guide','查询星图。')
             ctx.nxt.prompt.dynamic('sky',()=> '观测中。')
-            harness.registerTool(ctx,harness.defineTool({name:'star_probe',description:'星图查询',parameters:{},output:{schema:{type:'string'},render(_args,value){return [{type:'text',text:value}]}},execute(){return '北斗观测'}}))}})`,
+            harness.registerTool(ctx,harness.defineTool({name:'star_probe',description:'星图查询',parameters:{},output:{schema:{type:'string'},render(_args,value){return [{type:'text',text:value},{type:'image',assetId:'${assetId}',label:'候选一'}]}},execute(){return '北斗观测'}}))}})`,
         },
       })
       const saved = await runtime.extensionService.importRevision({
@@ -317,7 +347,7 @@ it('routes an agent through the real server, an internal channel and a group ada
       expect(view.input).not.toContain('虚构的摘录')
       const probe = turn.steps.flatMap((s) => s.tools).find((t) => t.name === 'star_probe')!
       const detail = await fetch(origin + '/api/channels/' + created.channelId + '/runtime/tools/' + probe.callId)
-      expect(await detail.json()).toMatchObject({ available: true, result: '北斗观测' })
+      expect(await detail.json()).toMatchObject({ available: true, result: '北斗观测\n候选一\n〔图片〕' })
       const connection = await runtime.createConnection({ adapterKey: 'acp-group' })
       const group = runtime.core.createChannel({
         connectionId: connection.id,
@@ -453,19 +483,24 @@ it('routes an agent through the real server, an internal channel and a group ada
         })
         const echo = 'mcp__fixture__echo'
         await vi.waitFor(() => expect(work.schemas().map((t) => t.name)).toContain(echo), { timeout: 10000 })
-        expect(await work.run(echo, { text: '星图' }, 'echo', new AbortController().signal)).toContain(
-          'echo:星图:no-token',
-        )
+        expect(await work.run(echo, { text: '星图' }, 'echo', new AbortController().signal)).toEqual([
+          { type: 'text', text: 'echo:星图:no-token' },
+        ])
         await runtime.extensions.disable(agentId, extensionId)
         expect(work.schemas().map((t) => t.name)).not.toContain(echo)
         if (process.platform === 'darwin') {
+          await expect(work.run('bash', { cmd: 'pwd' }, 'wrong', new AbortController().signal)).rejects.toThrow(
+            /参数.*description.*command/u,
+          )
+          const listing = await work.run('bash', { command: 'pwd && ls -la' }, 'listing', new AbortController().signal)
+          expect(listing[0]?.type === 'text' && listing[0].text).toContain('workspaces')
           const result = await work.run(
             'bash',
             { command: "printf 'fictional-probe'", description: '测试工作区命令' },
             'shell',
             new AbortController().signal,
           )
-          expect(result).toContain('fictional-probe')
+          expect(result).toEqual([{ type: 'text', text: 'fictional-probe' }])
         }
       } finally {
         await work.close()
@@ -473,6 +508,8 @@ it('routes an agent through the real server, an internal channel and a group ada
       const enabled = await mount(created.agentId, 'ENABLED')
       try {
         expect(enabled.schemas().map((t) => t.name)).toContain('star_probe')
+        const noVision = await enabled.run('star_probe', {}, 'text-only', new AbortController().signal)
+        expect(JSON.stringify(noVision)).toContain('当前模型没有视觉能力')
         await runtime.extensions.disable(created.agentId, saved.extension.id)
         expect(enabled.schemas().map((t) => t.name)).not.toContain('star_probe')
         await expect(enabled.run('star_probe', {}, 'late', new AbortController().signal)).rejects.toThrow(

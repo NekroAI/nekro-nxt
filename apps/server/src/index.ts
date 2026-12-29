@@ -33,6 +33,7 @@ import { productVersionTool } from './product-version-tool.js'
 import { hostRestartTool, type HostRestartRequester } from './host-restart.js'
 import type { SpeechService } from './speech-service.js'
 import { channelImageSubmission, trackToolCallSessions } from './dsh-plugin-images.js'
+import { AcpToolError, hostToolResult } from './antigravity/tool-results.js'
 import { mountCredentialRedaction } from './credential-redaction.js'
 import { mountSandboxHints } from './command-sandbox-hints.js'
 import { preloadCredentialDocument } from './logs/credentials.js'
@@ -4413,7 +4414,11 @@ export class DshHostRuntime implements AgentSessionDriver {
   }
 
   /** A tool-only scope with no DSH agent, model, inbox or communication tools. */
-  async mountAcpTools(input: Parameters<AgentSessionDriver['createSession']>[0], idle: () => Promise<void>) {
+  async mountAcpTools(
+    input: Parameters<AgentSessionDriver['createSession']>[0],
+    idle: () => Promise<void>,
+    imageInput = false,
+  ) {
     this.#assertActive()
     const revision = this.#resolveAgentRevision(input.agentRevisionId)
     if (!revision || revision.agentId !== input.agentId || revision.model.provider !== ANTIGRAVITY_ENGINE)
@@ -4431,6 +4436,7 @@ export class DshHostRuntime implements AgentSessionDriver {
       channelId: input.channelId,
       episodeId: input.episodeId,
     })
+    record.imageInput = imageInput
     const close = async () => {
       try {
         await ctx.fiber.dispose()
@@ -4475,11 +4481,21 @@ export class DshHostRuntime implements AgentSessionDriver {
         close,
         schemas,
         run: async (name: string, args: Record<string, unknown>, id: string, signal: AbortSignal) => {
-          if (!schemas().some((tool) => tool.name === name)) throw new Error('当前会话没有这个工具。')
-          const result = await ctx.tools.execute({ name, arguments: args, callId: ToolCallId(id), signal })
-          const text = result.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
-          if (result.isError) throw new Error('工具执行失败。')
-          return text.length > 32000 ? text.slice(0, 32000) + '…（结果已截断）' : text || '已完成。'
+          const tool = schemas().find((item) => item.name === name)
+          if (!tool) throw new AcpToolError('当前会话没有这个工具。')
+          // Some ACP clients send only the command. Derive the display label before dispatch, never retry a command.
+          const shell = name === 'bash' || name === 'pwsh'
+          const inputArgs =
+            shell && typeof args['command'] === 'string' && Object.keys(args).length === 1
+              ? { ...args, description: '执行工作区命令' }
+              : args
+          const result = await ctx.tools.execute({ name, arguments: inputArgs, callId: ToolCallId(id), signal })
+          return hostToolResult(
+            tool,
+            result,
+            record.imageInput ? requireNekroAssetAttachmentStore(this.#context.attachments) : undefined,
+            signal,
+          )
         },
       }
     } catch (error) {

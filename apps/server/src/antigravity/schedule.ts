@@ -1,18 +1,18 @@
 import type { AgentSessionDriver } from '@nekro-nxt/channel-runtime'
-import type { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { type ScheduledTasks, parseTaskSchedule } from '../scheduled-tasks.js'
-import type { Execute } from './tools.js'
+import type { ToolBlock } from './tool-results.js'
+import type { Execute, Register } from './tools.js'
 
 export function registerSchedule(
-  server: McpServer,
+  register: Register,
   owner: Parameters<AgentSessionDriver['createSession']>[0],
   schedule: { tasks: ScheduledTasks; now: () => number },
   invoke: (
     name: string,
     action: Parameters<Execute>[1],
     args?: unknown,
-  ) => Promise<{ content: { type: 'text'; text: string }[]; isError?: boolean }>,
+  ) => Promise<{ content: ToolBlock[]; isError?: boolean }>,
 ) {
   const { agentId, channelId } = owner
   const actor = { kind: 'agent' as const, channelId, agentId }
@@ -34,7 +34,7 @@ export function registerSchedule(
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
   })
-  server.registerTool(
+  register(
     'schedule_create',
     {
       description: '在本频道创建定时任务。at、delayMinutes、cron 任选一个。',
@@ -58,10 +58,10 @@ export function registerSchedule(
         args,
       ),
   )
-  server.registerTool('schedule_list', { description: '查看本频道的定时任务。', inputSchema: z.strictObject({}) }, () =>
+  register('schedule_list', { description: '查看本频道的定时任务。', inputSchema: z.strictObject({}) }, () =>
     invoke('schedule_list', () => JSON.stringify(tasks.list({ agentId, channelId }).map(view))),
   )
-  server.registerTool(
+  register(
     'schedule_update',
     {
       description: '修改当前频道的定时任务。',
@@ -101,7 +101,7 @@ export function registerSchedule(
     ],
     ['schedule_run_now', '立即触发一次任务。', async (id: string) => (await tasks.run(actor, id)).woke],
   ] as const)
-    server.registerTool(name, { description, inputSchema: z.strictObject({ taskId }) }, (args) =>
+    register(name, { description, inputSchema: z.strictObject({ taskId }) }, (args) =>
       invoke(name, async () => JSON.stringify(await action(args.taskId)), args),
     )
 }

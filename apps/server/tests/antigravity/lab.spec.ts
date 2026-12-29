@@ -527,6 +527,47 @@ it('reads a scoped text attachment and quotes and mentions the right member usin
   })
 })
 
+it('pages channel text without splitting Unicode and explains invalid direct tool arguments', async () => {
+  let assetId = ''
+  const body = '夜'.repeat(1499) + '🌠' + '星'.repeat(22000) + '尾'
+  const { remote } = fixture(async (endpoint) => {
+    const read = async (args: Record<string, unknown>) => {
+      const result = await invoke(endpoint, 'asset_read_text', { assetId, ...args })
+      expect(result.isError).not.toBe(true)
+      const part = result.content[0]
+      if (part?.type !== 'text') throw new Error('Missing text')
+      return part.text
+    }
+    expect(await read({})).toMatch(/nextOffset=1500.*\n夜{1499}🌠$/u)
+    expect(await read({ offset: 1500, limit: 2 })).toMatch(/nextOffset=1502.*\n星星$/u)
+    expect(await read({ offset: 23500 })).toBe('〔已到文末〕\n尾')
+    for (const args of [{ offset: -1 }, { limit: 0 }, { limit: 1501 }, { offset: 23502 }, { startLine: 1 }]) {
+      const result = await invoke(endpoint, 'asset_read_text', { assetId, ...args })
+      expect(result.isError).toBe(true)
+    }
+    for (const args of [{ before: 1, from: '星空' }, { beforeSourceId: 'solo' }]) {
+      const bad = await invoke(endpoint, 'conversation_history_read', args)
+      expect(bad.isError).toBe(true)
+      expect(JSON.stringify(bad.content)).toContain('beforeOccurredAt')
+    }
+    await invoke(endpoint, 'finish_channel_turn', {})
+    const late = await invoke(endpoint, 'asset_read_text', { assetId })
+    expect(late.isError).toBe(true)
+    expect(JSON.stringify(late.content)).toContain('本轮已结束')
+  })
+  await withLab(remote, async ({ first, receive, driver, assets, repository }) => {
+    assetId = (
+      await createChannelAssetFromBytes({
+        channelId: first,
+        assets: repository,
+        assetService: assets,
+        bytes: Buffer.from(body),
+      })
+    ).assetId
+    await driver.whenIdle(await receive(first, '读附件'))
+  })
+})
+
 it('serializes distinct sends, rejects duplicates, caps a turn, and closes it explicitly', async () => {
   const { remote } = fixture(async (endpoint) => {
     const send = (text: string) => invoke(endpoint, 'send_channel_message', { text })

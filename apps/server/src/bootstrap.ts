@@ -1614,7 +1614,7 @@ export class NekroRuntime {
           childrenChanged: () => {
             for (const listener of subConversationChanges) listener()
           },
-          mountTools: (opening, idle) => host.mountAcpTools(opening, idle),
+          mountTools: (opening, idle, imageInput) => host.mountAcpTools(opening, idle, imageInput),
         },
         options.launchAntigravity,
       )
