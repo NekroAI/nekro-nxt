@@ -46,7 +46,7 @@ export const settingsFor = (tools: readonly string[]) => ({
 export function profileName() {
   const name = process.env['NEKRO_ANTIGRAVITY_PROFILE'] ?? 'nxt-agy-profile'
   if (!/^nxt-agy-profile(?:-[a-z0-9_-]{1,48})?$/.test(name))
-    throw new AcpConfigError('Antigravity 独立账号卷名称无效。')
+    throw new AcpConfigError('Antigravity 配置有误，请联系管理员检查登录设置。')
   return name
 }
 
@@ -57,9 +57,9 @@ export async function checkProfile() {
     ['volume', 'ls', '--filter', 'label=ai.nekro.nxt=antigravity', '--format', '{{.Name}}'],
     { timeout: 8000 },
   ).catch(() => undefined)
-  if (!result) throw new AcpConfigError('无法连接 Docker，请在服务端启动 Docker 并检查权限。')
+  if (!result) throw new AcpConfigError('Antigravity 无法启动，请联系管理员检查 Docker。')
   if (!result.stdout.split(/\r?\n/).includes(name))
-    throw new AcpConfigError('尚未设置独立账号。请在服务端运行 bash scripts/antigravity.sh prepare。')
+    throw new AcpConfigError('Antigravity 尚未安装，请联系管理员完成安装。')
   return name
 }
 

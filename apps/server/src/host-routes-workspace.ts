@@ -117,7 +117,7 @@ export function registerWorkspaceRoutes({
       writeJson(
         res,
         200,
-        HostApiContracts.antigravityOptions.parseResponse(await runtime.sessions.options(input.model)),
+        HostApiContracts.antigravityOptions.parseResponse(await runtime.sessions.options(input.model, input.refresh)),
       )
     },
   })

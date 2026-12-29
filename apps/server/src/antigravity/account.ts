@@ -26,12 +26,11 @@ export function loginUrl(output: string) {
 }
 function failure(output: string, fallback: string) {
   if (/not (?:currently )?available in your (?:location|region|country)\b/i.test(output))
-    return 'Google 判定当前地区暂不支持 Antigravity，请检查账号所在地区。'
+    return 'Google 暂不支持在当前地区使用 Antigravity，请检查账号地区和网络。'
   if (/verify your account/i.test(output)) return '请先前往 Google 验证账号。'
   if (/SUBSCRIPTION_REQUIRED|not have a valid license|not eligible for Antigravity/i.test(output))
     return '当前账号暂时无法使用 Antigravity，请检查账号资格和订阅。'
-  if (/No such image|Unable to find image/i.test(output))
-    return '缺少 Antigravity 镜像，请在服务端运行 bash scripts/antigravity.sh prepare。'
+  if (/No such image|Unable to find image/i.test(output)) return 'Antigravity 尚未安装，请联系管理员完成安装。'
   return fallback
 }
 
@@ -126,6 +125,22 @@ export class AntigravityAccount {
   private operation: Promise<View> | undefined
   private closed = false
   private checked = 0
+  private login: { account: string | undefined; at: number } | undefined
+  private checking: Promise<View> | undefined
+  private identityVersion = 0
+  get version() {
+    return this.identityVersion
+  }
+  private remember(account: string | undefined) {
+    if (!account || (this.login && this.login.account !== account)) this.identityVersion++
+    if (this.last?.account !== account) this.last = undefined
+    this.login = { account, at: Date.now() }
+  }
+  invalidate() {
+    this.login = undefined
+    this.last = undefined
+    this.identityVersion++
+  }
   private warning: { code: string; at: number; detail: string; critical: boolean } | undefined
   private readonly listeners = new Set<() => void>()
   subscribe(listener: () => void) {
@@ -141,6 +156,7 @@ export class AntigravityAccount {
     return this.warning
   }
   warn(code: string, detail: string, critical = true) {
+    if (code === 'login') this.invalidate()
     this.updateWarning({ code, detail, critical, at: this.warning?.code === code ? this.warning.at : Date.now() })
   }
   // Only a recently used engine is checked. No idle polling or model requests.
@@ -150,7 +166,13 @@ export class AntigravityAccount {
     void this.quota().catch(() => undefined)
   }
   private observe(view: View) {
-    if (view.state === 'signed-out') this.warn('login', '独立账号未登录，使用此引擎的智能体无法回应。')
+    if (view.state === 'signed-out')
+      this.updateWarning({
+        code: 'login',
+        detail: '请登录 Antigravity，智能体才能回复消息。',
+        critical: true,
+        at: this.warning?.code === 'login' ? this.warning.at : Date.now(),
+      })
     if (view.state !== 'signed-in') return view
     if (view.stale) this.warn('query', '额度查询失败，请检查网络和账号。', false)
     else if (view.quotas) {
@@ -168,13 +190,12 @@ export class AntigravityAccount {
   private async status() {
     const result = await (await this.run('status')).done
     if (!result.ok && /not signed in/i.test(result.stderr + result.stdout)) {
-      this.last = undefined
+      this.remember(undefined)
       return undefined
     }
     const account = result.stdout.match(/Signed in as ([^\s]+@[^\s]+) /i)?.[1]
-    if (!result.ok || !account)
-      return fail(failure(result.stderr, '无法读取 Antigravity 登录状态，请检查 Docker 和网络。'))
-    if (this.last?.account !== account) this.last = undefined
+    if (!result.ok || !account) return fail(failure(result.stderr, '无法查询登录状态，请检查网络后重试。'))
+    this.remember(account)
     return account
   }
   private async cancel() {
@@ -199,13 +220,13 @@ export class AntigravityAccount {
       const result = await attempt.process.submit(input.code)
       if (!result.ok) return fail(failure(result.stderr + result.stdout, '授权未完成，请重新登录并使用最新的授权码。'))
       const account = await this.status()
-      if (!account) return fail('未能确认登录，请刷新账号状态。')
+      if (!account) return fail('未能确认登录，请点击「刷新状态」。')
       return { state: 'signed-in', account }
     }
     const account = await this.status()
     if (input.action === 'status') return account ? { state: 'signed-in', account } : { state: 'signed-out' }
     if (input.action === 'start') {
-      if (account) return fail('已有账号登录，请刷新账号状态。')
+      if (account) return fail('已有账号登录，请点击「刷新状态」。')
       await beforeChange?.()
       await this.cancel()
       const process = await this.run('start')
@@ -257,6 +278,15 @@ export class AntigravityAccount {
   }
   request(input: Input | { action: 'query' }, beforeChange?: () => Promise<void>): Promise<View> {
     const read = input.action === 'query' || input.action === 'usage'
+    if (input.action === 'status' && !this.closed) {
+      if (!input.refresh && this.login && (!this.operation || this.reading || this.checking)) {
+        const { account, at } = this.login
+        const recheck = Date.now() - at >= 300000
+        if (account) return Promise.resolve({ state: 'signed-in', account, ...(recheck ? { recheck } : {}) })
+        if (!recheck) return Promise.resolve({ state: 'signed-out' })
+      }
+      if (this.checking) return this.checking
+    }
     if (input.action === 'status' && this.reading) return this.reading.catch(() => this.request(input))
     if (read && this.reading)
       return this.reading.then((view) => {
@@ -265,22 +295,25 @@ export class AntigravityAccount {
         return view
       })
     if (this.closed || this.operation) return Promise.reject(new AcpConfigError('账号操作尚未结束，请稍后重试。'))
-    if (input.action === 'finish' || input.action === 'start' || input.action === 'logout') this.last = undefined
+    if (input.action === 'finish' || input.action === 'start' || input.action === 'logout') this.invalidate()
     this.operation = this.execute(input, beforeChange)
       .then((view) => this.observe(view))
       .catch((error: unknown) => {
+        if (input.action === 'status' || input.action === 'logout') this.invalidate()
         if (read || input.action === 'status')
           this.warn(
             read ? 'query' : 'status',
-            read ? '暂时无法查询额度，请检查账号或网络。' : '无法确认独立账号状态，请检查 Docker 或登录状态。',
+            read ? '暂时无法查询额度，请检查账号或网络。' : '无法查询登录状态，请刷新状态或联系管理员。',
             !read,
           )
         throw error
       })
       .finally(() => {
+        this.checking = undefined
         this.reading = undefined
         this.operation = undefined
       })
+    if (input.action === 'status') this.checking = this.operation
     if (read) this.reading = this.operation
     return this.operation
   }

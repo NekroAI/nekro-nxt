@@ -63,7 +63,7 @@ export async function usageText(repo: SqliteCoreRepository, id: ChannelId, host?
       }),
     ]).finally(() => clearTimeout(timer))
     if (result === 'slow') return '额度查询仍在进行，请稍后再试。'
-    if (!result) return 'Antigravity 尚未登录，请管理员检查运行引擎。'
+    if (!result) return 'Antigravity 尚未登录，请联系管理员登录。'
     if (selection(repo, id, host)?.engine !== current.engine) return '运行引擎已变化，请重新查询。'
     if (!result.quotas.length) return 'Antigravity 暂未提供额度明细。'
     return [
@@ -83,6 +83,6 @@ export async function usageText(repo: SqliteCoreRepository, id: ChannelId, host?
       ...(result.checkedAt ? [(result.stale ? '查询失败，上次更新于 ' : '更新于 ') + date(result.checkedAt)] : []),
     ].join('\n')
   } catch {
-    return '暂时无法查询额度，请稍后重试或联系管理员检查运行引擎。'
+    return '暂时无法查询额度，请稍后重试。'
   }
 }

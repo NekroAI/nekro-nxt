@@ -633,7 +633,6 @@ export function SubConversationView({
           {native && status === 'open' ? (
             <div className={subStyles.summary}>
               <b>正在处理</b>
-              <p>收到子对话的汇报后会显示在这里。</p>
             </div>
           ) : null}
           {conversation.summary &&
@@ -664,8 +663,8 @@ export function SubConversationView({
       <p className={subStyles.readOnly}>
         {native
           ? status === 'open'
-            ? '由 Antigravity 管理，暂不支持单独停止。'
-            : '由 Antigravity 管理，这里只保留任务和汇报记录。'
+            ? '暂不支持单独停止子对话。'
+            : '只保留任务和汇报记录。'
           : '子对话里的消息由智能体之间传递，这里只能查看。'}
       </p>
       <ConfirmDialog

@@ -33,8 +33,10 @@ function fixture(fraction = 0.25) {
     return Promise.resolve({ ok: logged, stdout: '', stderr: logged ? '' : 'private ' + code })
   })
   const reads = vi.fn()
+  const status = vi.fn()
   const service = new AntigravityAccount((command) => {
     if (command === 'usage') reads()
+    if (command === 'status') status()
     if (command === 'logout') logged = false
     const ok = command !== 'status' || logged
     return Promise.resolve({
@@ -62,7 +64,7 @@ function fixture(fraction = 0.25) {
     if (view.state !== 'pending') throw Error('Expected a pending authorization')
     return view.id
   }
-  return { start, service, stop, submit, reads }
+  return { start, service, stop, submit, reads, status }
 }
 afterEach(() => {
   vi.useRealTimers()
@@ -160,6 +162,7 @@ it('checks an active account at most every five minutes and publishes changes wi
   service.checkAfterTurn()
   service.checkAfterTurn()
   await expect(service.request({ action: 'status' })).resolves.toMatchObject({ state: 'signed-in' })
+  await service.quota()
   expect(reads).toHaveBeenCalledTimes(1)
   expect(changed).toHaveBeenCalledTimes(1)
   await vi.advanceTimersByTimeAsync(299999)
@@ -168,11 +171,38 @@ it('checks an active account at most every five minutes and publishes changes wi
   await vi.advanceTimersByTimeAsync(600000)
   expect(reads).toHaveBeenCalledTimes(1)
   service.checkAfterTurn()
-  await service.request({ action: 'status' })
+  expect(await service.request({ action: 'status' })).toMatchObject({ recheck: true })
+  await service.request({ action: 'status', refresh: true })
   expect(reads).toHaveBeenCalledTimes(2)
   expect(changed).toHaveBeenCalledTimes(1)
   unsubscribe()
   await service.request({ action: 'logout', account })
   expect(changed).toHaveBeenCalledTimes(1)
+  await service.dispose()
+})
+
+it('shares sign-in checks and never uses cached identity to authorize a change', async () => {
+  vi.useFakeTimers()
+  const { service, start, status } = fixture()
+  const read = () => service.request({ action: 'status' })
+  await Promise.all([read(), read()])
+  await read()
+  expect(status).toHaveBeenCalledTimes(1)
+  await service.request({ action: 'status', refresh: true })
+  expect(status).toHaveBeenCalledTimes(2)
+  vi.advanceTimersByTime(300001)
+  await read()
+  expect(status).toHaveBeenCalledTimes(3)
+  await service.request({ action: 'finish', id: await start(), code: 'example' })
+  expect(await read()).toEqual({ state: 'signed-in', account })
+  expect(status).toHaveBeenCalledTimes(5)
+  vi.advanceTimersByTime(300001)
+  expect(await read()).toEqual({ state: 'signed-in', account, recheck: true })
+  expect(status).toHaveBeenCalledTimes(5)
+  expect(await service.request({ action: 'status', refresh: true })).toEqual({ state: 'signed-in', account })
+  expect(await read()).toEqual({ state: 'signed-in', account })
+  await service.request({ action: 'logout', account })
+  expect(await read()).toEqual({ state: 'signed-out' })
+  expect(status).toHaveBeenCalledTimes(8)
   await service.dispose()
 })

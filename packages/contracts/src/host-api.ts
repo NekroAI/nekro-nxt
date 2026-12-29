@@ -3826,7 +3826,7 @@ export const HostApiContracts = {
     path: '/api/antigravity/account',
     params: EmptyParamsSchema,
     request: z.discriminatedUnion('action', [
-      z.object({ action: z.literal('status') }).strict(),
+      z.object({ action: z.literal('status'), refresh: z.boolean().optional() }).strict(),
       z.object({ action: z.literal('start') }).strict(),
       z
         .object({
@@ -3858,6 +3858,7 @@ export const HostApiContracts = {
         .object({
           state: z.literal('signed-in'),
           account: NonEmptyStringSchema,
+          recheck: z.boolean().optional(),
           checkedAt: z.number().int().optional(),
           stale: z.boolean().optional(),
           quotas: z
@@ -3876,11 +3877,14 @@ export const HostApiContracts = {
     method: 'POST',
     path: '/api/antigravity/options',
     params: EmptyParamsSchema,
-    request: z.object({ model: z.string().trim().min(1).max(200).optional() }).strict(),
+    request: z
+      .object({ model: z.string().trim().min(1).max(200).optional(), refresh: z.boolean().optional() })
+      .strict(),
     response: z
       .object({
         models: z.array(NonEmptyStringSchema),
         model: NonEmptyStringSchema,
+        recheck: z.boolean().optional(),
         efforts: z.array(NonEmptyStringSchema),
         effort: z.string().optional(),
         image: z.boolean(),

@@ -321,8 +321,22 @@ it('routes an agent through the real server, an internal channel and a group ada
       expect(snapshot.agents[0]?.model).toEqual(model)
       expect(JSON.stringify(snapshot)).not.toContain('private-output')
       expect(launched).toBe(3) // one catalog, two live conversations
+      const beforeRead = opens
+      await runtime.sessions.options()
+      await runtime.sessions.options(model.model)
+      const now = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 300001)
+      try {
+        expect(await runtime.sessions.options()).toMatchObject({ recheck: true })
+      } finally {
+        clock.mockRestore()
+      }
+      expect(opens).toBe(beforeRead)
+      await post('/api/antigravity/options', { refresh: true })
+      expect(opens).toBe(beforeRead + 1)
       rejectCatalog = true
-      await expect(runtime.sessions.options()).rejects.toThrow('登录独立账号')
+      await expect(runtime.sessions.validate(model)).rejects.toThrow('尚未登录')
+      await expect(runtime.sessions.options()).rejects.toThrow('尚未登录')
       expect(runtime.sessions.accountAlert()?.code).toBe('login')
       const attention = await fetch(origin + '/api/attention')
       expect(attention.status).toBe(200)
@@ -331,7 +345,7 @@ it('routes an agent through the real server, an internal channel and a group ada
       expect(runtime.sessions.snapshot(other)?.turns[0]?.producedReply).toBe(true)
       rejectCatalog = false
       await runtime.sessions.options()
-      expect(launched).toBe(4)
+      expect(launched).toBe(5)
       const isolated = runtime.core.createAgent({
         displayName: '未授权',
         persona: '',

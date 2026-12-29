@@ -12,7 +12,6 @@ import {
   PropertyGroup,
   PropertyList,
   PropertyRow,
-  Skeleton,
   Select,
 } from '../../ui-kit/index.js'
 import { effortName } from '../agents/effort-slider.js'
@@ -44,6 +43,10 @@ export function AntigravitySection() {
     }
     try {
       let result = await request(input)
+      if (input.action === 'status' && result.state === 'signed-in' && result.recheck && active.current) {
+        setView(result)
+        result = await request({ action: 'status', refresh: true })
+      }
       if (relogin && active.current && result.state === 'signed-out') {
         setView(result)
         setBusy('start')
@@ -59,8 +62,9 @@ export function AntigravitySection() {
       if (active.current) setView(result)
     } catch (e) {
       if (!active.current) return
+      if (input.action === 'status') setView(undefined)
       if (input.action === 'finish' || input.action === 'cancel' || input.action === 'logout') {
-        setView(await request({ action: 'status' }).catch(() => undefined))
+        setView(await request({ action: 'status', refresh: true }).catch(() => undefined))
       }
       setError(e instanceof Error ? e.message : '无法读取账号状态。')
     } finally {
@@ -94,32 +98,41 @@ export function AntigravitySection() {
     <>
       <SectionHead
         title="Antigravity"
-        subtitle="此实例中使用 Antigravity 的智能体共用一个 Google 账号和额度。"
+        actions={
+          signedIn && (
+            <Link className={styles.link} to="/agents/new">
+              新建智能体
+            </Link>
+          )
+        }
+      />
+      <PropertyGroup
+        title="Google 账号"
+        description="使用 Antigravity 的智能体共用此账号和额度。"
         actions={
           !auth && (
             <Button
               size="small"
               icon={<RefreshCw size={14} />}
               disabled={!!busy}
-              onClick={() => void run({ action: 'status' })}
+              busy={busy === 'status' && !!view}
+              onClick={() => void run({ action: 'status', refresh: true })}
             >
               刷新状态
             </Button>
           )
         }
-      />
-      {error && <Banner tone="bad">{error}</Banner>}
-      {!view && !error && <Skeleton height={88} />}
-      {view && (
-        <PropertyGroup title="独立账号">
+      >
+        {error && <Banner tone="bad">{error}</Banner>}
+        {(view || !error) && (
           <PropertyList>
-            {auth ? (
+            {!view ? (
+              <PropertyRow label="登录状态">
+                <span role="status">正在查询…</span>
+              </PropertyRow>
+            ) : auth ? (
               <>
-                <PropertyRow
-                  label="1. 在 Google 授权"
-                  layout="stacked"
-                  description="在新页面选择账号并完成授权，复制 Google 提供的授权码后回到这里。"
-                >
+                <PropertyRow label="1. 在 Google 授权" layout="stacked" description="选择账号并授权，再复制授权码。">
                   <div className={styles.actions}>
                     <Button
                       variant="primary"
@@ -135,7 +148,7 @@ export function AntigravitySection() {
                   label="2. 粘贴授权码"
                   layout="stacked"
                   htmlFor="agy-code"
-                  description={'链接有效至 ' + time(new Date(auth.expiresAt)) + '。离开此页会取消授权。'}
+                  description={'授权链接有效至 ' + time(new Date(auth.expiresAt)) + '。离开此页会取消授权。'}
                 >
                   <div className={styles.adapterName}>
                     <Input
@@ -144,7 +157,7 @@ export function AntigravitySection() {
                       autoComplete="off"
                       spellCheck={false}
                       maxLength={4096}
-                      placeholder="授权码或完整回调地址"
+                      placeholder="授权码或授权后的完整网址"
                       value={code}
                       disabled={!!busy}
                       onChange={(e) => setCode(e.target.value)}
@@ -171,7 +184,11 @@ export function AntigravitySection() {
                 </PropertyRow>
               </>
             ) : signedIn ? (
-              <PropertyRow label={signedIn.account} badge={<Chip tone="ok">已登录</Chip>} layout="stacked">
+              <PropertyRow
+                label={signedIn.account}
+                badge={signedIn.recheck ? <Chip>正在确认…</Chip> : <Chip tone="ok">已登录</Chip>}
+                layout="stacked"
+              >
                 <div className={styles.actions}>
                   <Button disabled={!!busy} onClick={() => setConfirm('switch')}>
                     切换账号
@@ -182,12 +199,7 @@ export function AntigravitySection() {
                 </div>
               </PropertyRow>
             ) : (
-              <PropertyRow
-                label="Google 账号"
-                badge={<Chip>未登录</Chip>}
-                layout="stacked"
-                description="登录信息保存在服务端，与系统 agy 和试验账号分开。"
-              >
+              <PropertyRow label="登录状态" badge={<Chip>未登录</Chip>} layout="stacked">
                 <div className={styles.actions}>
                   <Button
                     variant="primary"
@@ -201,53 +213,44 @@ export function AntigravitySection() {
               </PropertyRow>
             )}
           </PropertyList>
-        </PropertyGroup>
-      )}
+        )}
+      </PropertyGroup>
       {signedIn && (
         <>
-          <PropertyGroup title="剩余额度">
-            <PropertyList>
-              <PropertyRow
-                label="账号额度"
-                description={
-                  signedIn.checkedAt
-                    ? (signedIn.stale ? '查询失败，显示上次结果 · ' : '更新于 ') + time(new Date(signedIn.checkedAt))
-                    : '查询额度不消耗模型用量。'
-                }
+          <PropertyGroup
+            title="剩余额度"
+            description={
+              signedIn.checkedAt
+                ? (signedIn.stale ? '查询失败，显示上次结果 · ' : '更新于 ') + time(new Date(signedIn.checkedAt))
+                : undefined
+            }
+            actions={
+              <Button
+                size="small"
+                disabled={!!busy}
+                busy={busy === 'usage'}
+                onClick={() => void run({ action: 'usage', account: signedIn.account })}
               >
-                <Button
-                  disabled={!!busy}
-                  busy={busy === 'usage'}
-                  onClick={() => void run({ action: 'usage', account: signedIn.account })}
-                >
-                  {signedIn.quotas ? '刷新额度' : '查询额度'}
-                </Button>
-              </PropertyRow>
-              {signedIn.quotas?.map((q, i) => (
-                <PropertyRow
-                  key={i}
-                  label={[q.group, q.name].filter(Boolean).join(' · ')}
-                  description={Number.isFinite(Date.parse(q.reset)) ? time(new Date(q.reset)) + ' 重置' : undefined}
-                >
-                  <Chip tone={q.remaining > 0 ? 'ok' : 'warn'}>{Math.round(q.remaining * 1000) / 10}%</Chip>
-                </PropertyRow>
-              ))}
-              {signedIn.quotas?.length === 0 && <PropertyRow label="Google 暂未提供额度明细。" />}
-            </PropertyList>
+                {signedIn.quotas ? '刷新额度' : '查询额度'}
+              </Button>
+            }
+          >
+            {signedIn.quotas && (
+              <PropertyList>
+                {signedIn.quotas?.map((q, i) => (
+                  <PropertyRow
+                    key={i}
+                    label={[q.group, q.name].filter(Boolean).join(' · ')}
+                    description={Number.isFinite(Date.parse(q.reset)) ? time(new Date(q.reset)) + ' 重置' : undefined}
+                  >
+                    <Chip tone={q.remaining > 0 ? 'ok' : 'warn'}>{Math.round(q.remaining * 1000) / 10}%</Chip>
+                  </PropertyRow>
+                ))}
+                {signedIn.quotas?.length === 0 && <PropertyRow label="Google 暂未提供额度明细。" />}
+              </PropertyList>
+            )}
           </PropertyGroup>
           <EngineDiagnostics key={signedIn.account} />
-          <PropertyGroup title="使用账号">
-            <PropertyList>
-              <PropertyRow
-                label="智能体"
-                description="在「模型 → 运行引擎」选择 Antigravity。已打开的编辑页可点「重新连接」。"
-              >
-                <Link className={styles.link} to="/agents/new">
-                  新建智能体
-                </Link>
-              </PropertyRow>
-            </PropertyList>
-          </PropertyGroup>
           <ConfirmDialog
             open={!!confirm}
             onOpenChange={(open) => {
@@ -259,9 +262,9 @@ export function AntigravitySection() {
             onConfirm={() => run({ action: 'logout', account: signedIn.account }, confirm === 'switch')}
           >
             <p>
-              将退出 {signedIn.account}。所有使用 Antigravity 的智能体会暂停响应，直到重新登录。
-              {confirm === 'switch' ? '取消新账号授权也会保留退出状态。' : ''}
-              重新登录后，已有频道的消息和历史可能会发送给新账号。
+              退出 {signedIn.account} 后，使用 Antigravity 的智能体将暂停回复，直到重新登录。
+              {confirm === 'switch' ? '取消切换后仍需重新登录。' : ''}
+              使用其他账号登录后，频道消息和历史可能会发送给新账号。
             </p>
           </ConfirmDialog>
         </>
@@ -278,51 +281,46 @@ function EngineDiagnostics() {
     setBusy(true)
     setError('')
     try {
-      setOptions(await callHostApi(HostApiContracts.antigravityOptions, {}, { ...(model ? { model } : {}) }))
+      setOptions(
+        await callHostApi(HostApiContracts.antigravityOptions, {}, { ...(model ? { model } : {}), refresh: true }),
+      )
     } catch (e) {
       setOptions(undefined)
-      setError(e instanceof Error ? e.message : '连接失败，请稍后重试。')
+      setError(e instanceof Error ? e.message : '无法读取模型，请重试。')
     } finally {
       setBusy(false)
     }
   }
   return (
-    <PropertyGroup title="引擎连接">
-      <PropertyList>
-        <PropertyRow
-          label="模型与能力"
-          badge={options && !busy ? <Chip tone="ok">已连接</Chip> : undefined}
-          description="检查连接并读取可用模型。这里的选择只用于查看能力。"
-        >
-          <Button busy={busy} onClick={() => void check()}>
-            检查连接
-          </Button>
-        </PropertyRow>
-        {error && <PropertyRow label="连接失败" description={error} />}
-        {options && (
-          <>
-            <PropertyRow label="可用模型" layout="stacked">
-              <Select
-                aria-label="可用模型"
-                value={options.model}
-                disabled={busy}
-                onValueChange={(value) => void check(value)}
-                options={options.models.map((value) => ({ value, label: value }))}
-              />
-            </PropertyRow>
-            <PropertyRow label="思考强度">
-              {options.efforts.map((id) => effortName({ id, name: id })).join('、') || '模型默认'}
-            </PropertyRow>
-            <PropertyRow label="输入类型">
-              {['文本', ...(options.image ? ['图片'] : []), ...(options.audio ? ['音频'] : [])].join('、')}
-            </PropertyRow>
-          </>
-        )}
-        <PropertyRow
-          label="频道工具"
-          description="支持发送消息、查询历史和记录笔记。在智能体的「能力」中开启 NXT 工具授权可使用已启用的扩展。可开启原生子对话。暂不支持动态创造和备用模型。"
-        />
-      </PropertyList>
+    <PropertyGroup
+      title="模型"
+      tip="选择模型可查看它支持的输入类型和思考强度。"
+      actions={
+        <Button size="small" busy={busy} disabled={busy} onClick={() => void check()}>
+          {options ? '刷新模型' : '查看模型'}
+        </Button>
+      }
+    >
+      {error && <Banner tone="warn">{error}</Banner>}
+      {options && (
+        <PropertyList>
+          <PropertyRow label="可用模型" layout="stacked">
+            <Select
+              aria-label="可用模型"
+              value={options.model}
+              disabled={busy}
+              onValueChange={(value) => void check(value)}
+              options={options.models.map((value) => ({ value, label: value }))}
+            />
+          </PropertyRow>
+          <PropertyRow label="思考强度">
+            {options.efforts.map((id) => effortName({ id, name: id })).join('、') || '模型默认'}
+          </PropertyRow>
+          <PropertyRow label="输入类型">
+            {['文本', ...(options.image ? ['图片'] : []), ...(options.audio ? ['音频'] : [])].join('、')}
+          </PropertyRow>
+        </PropertyList>
+      )}
     </PropertyGroup>
   )
 }

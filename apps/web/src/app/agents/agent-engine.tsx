@@ -21,6 +21,7 @@ export function useAgentEngine(draft: AgentDraft, update: DraftUpdate, models: r
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [refresh, retry] = useState(0)
+  const force = useRef(false)
   const loaded = useRef<string | undefined>(undefined)
   const previous = useRef({ modelKey: acp ? '' : draft.modelKey, effort: acp ? '' : draft.effort })
   const setDraft = useRef(update)
@@ -35,16 +36,25 @@ export function useAgentEngine(draft: AgentDraft, update: DraftUpdate, models: r
       return
     }
     const controller = new AbortController()
+    const fresh = force.current
+    force.current = false
     setBusy(true)
     setError('')
-    void callHostApi(
-      HostApiContracts.antigravityOptions,
-      {},
-      { ...(selected ? { model: selected } : {}) },
-      { signal: controller.signal },
-    )
-      .then((value) => {
+    const read = (reload: boolean) =>
+      callHostApi(
+        HostApiContracts.antigravityOptions,
+        {},
+        { ...(selected ? { model: selected } : {}), ...(reload ? { refresh: true } : {}) },
+        { signal: controller.signal },
+      )
+    void read(fresh)
+      .then(async (value) => {
         if (controller.signal.aborted) return
+        if (value.recheck) {
+          setOptions(value)
+          value = await read(true)
+          if (controller.signal.aborted) return
+        }
         if (!selected) {
           loaded.current = value.model
           setBusy(false)
@@ -56,8 +66,7 @@ export function useAgentEngine(draft: AgentDraft, update: DraftUpdate, models: r
           )
       })
       .catch((failure: unknown) => {
-        if (!controller.signal.aborted)
-          setError(failure instanceof Error ? failure.message : '无法读取独立账号的模型。')
+        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '无法读取模型，请重试。')
       })
       .finally(() => {
         if (!controller.signal.aborted) setBusy(false)
@@ -110,6 +119,7 @@ export function useAgentEngine(draft: AgentDraft, update: DraftUpdate, models: r
     switchEngine,
     select: (id: string) => choose(key(id)),
     retry: () => {
+      force.current = true
       if (error && selected) choose(prefix)
       retry((n) => n + 1)
     },
@@ -130,10 +140,7 @@ export function EnginePicker({
   return (
     <>
       <PropertyList>
-        <PropertyRow
-          label="运行引擎"
-          description={acp ? 'Antigravity 暂不支持动态创造。已启用的扩展可在「能力」中授权使用。' : undefined}
-        >
+        <PropertyRow label="运行引擎" description={acp ? 'Antigravity 暂不支持动态创造。' : undefined}>
           <Segmented
             label="运行引擎"
             value={acp ? 'acp' : 'dsh'}
@@ -147,38 +154,40 @@ export function EnginePicker({
         {acp && (
           <>
             <PropertyRow
-              label="独立账号"
-              badge={
-                <Chip tone={error ? 'warn' : model ? 'ok' : 'neutral'}>
-                  {busy ? '连接中' : error ? '连接失败' : model ? '已连接' : '待连接'}
-                </Chip>
-              }
-              description="绑定频道后，消息、附件和相关历史会发送给 Google，并消耗独立账号的额度。请确认你接受账号使用风险。"
+              label="主模型"
+              badge={model && options?.image ? <Chip tone="ok">支持视觉</Chip> : undefined}
+              description="所有绑定频道的消息、相关历史、笔记和附件可能会发送给 Google，并消耗共享额度。"
             >
-              <div>
-                <Button
-                  size="small"
-                  variant="ghost"
-                  onClick={() => window.open('/settings/antigravity', '_blank', 'noopener,noreferrer')}
-                >
-                  管理账号
-                </Button>
-                <Button size="small" disabled={busy} onClick={engine.retry}>
-                  {error ? '重新连接' : '刷新模型'}
-                </Button>
+              <div className={styles.createProvider}>
+                {options && !error && (
+                  <Select
+                    aria-label="主模型"
+                    className={styles.modelSelect}
+                    value={selected || options.model}
+                    disabled={busy && !options.recheck}
+                    options={options.models.map((id) => ({ value: id, label: id }))}
+                    onValueChange={engine.select}
+                  />
+                )}
+                {busy && (
+                  <span role="status" className={styles.note}>
+                    {options ? '正在更新模型列表…' : '正在读取模型…'}
+                  </span>
+                )}
+                <div className={styles.usageBar}>
+                  <Button size="small" disabled={busy} onClick={engine.retry}>
+                    {error ? '重试' : '刷新模型'}
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="ghost"
+                    onClick={() => window.open('/settings/antigravity', '_blank', 'noopener,noreferrer')}
+                  >
+                    管理账号
+                  </Button>
+                </div>
               </div>
             </PropertyRow>
-            {options && (
-              <PropertyRow label="主模型" badge={options.image ? <Chip tone="ok">支持视觉</Chip> : undefined}>
-                <Select
-                  aria-label="主模型"
-                  className={styles.modelSelect}
-                  value={selected}
-                  options={options.models.map((id) => ({ value: id, label: id }))}
-                  onValueChange={engine.select}
-                />
-              </PropertyRow>
-            )}
             {model?.reasoning && (
               <PropertyRow label="思考强度" layout="stacked">
                 <EffortSlider

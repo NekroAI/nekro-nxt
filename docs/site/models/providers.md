@@ -8,7 +8,7 @@ flow: quickstart
 
 # 配置模型
 
-使用 DSH 的智能体从「设置 → 运行引擎 → DSH」里配置的供应商选择模型。使用 Antigravity 时，请先[登录独立账号](../agents/create.md#登录独立账号)。NekroNXT 内置了 DeepSeek，填上 API 密钥就能用；也可以接入其他供应商或兼容 OpenAI 接口的中转服务。
+使用 DSH 的智能体从「设置 → 运行引擎 → DSH」里配置的供应商选择模型。使用 Antigravity 时，请先[登录 Antigravity](../agents/create.md#登录-antigravity)。NekroNXT 内置了 DeepSeek，填上 API 密钥就能用；也可以接入其他供应商或兼容 OpenAI 接口的中转服务。
 
 ## 填写内置 DeepSeek 的密钥
 

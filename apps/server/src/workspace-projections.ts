@@ -611,8 +611,8 @@ export class WorkspaceProjections {
             related: { channelId: channel.id, agentId: binding.agentId },
             title: channelDisplayName(runtime, channel.id),
             detail: [
-              notice.recovered ? '原 Antigravity 会话已失效，已新建会话，之前的消息可在频道历史中查看。' : '',
-              notice.count ? '有 ' + notice.count + ' 条请求的执行结果未确认，未自动重发，请先核对频道记录。' : '',
+              notice.recovered ? 'Antigravity 已开始新会话。之前的消息可在频道历史中查看。' : '',
+              notice.count ? '有 ' + notice.count + ' 条请求的结果不明，请先核对频道记录再决定是否重试。' : '',
             ].join(''),
             action: { kind: 'open-channel', label: '核对消息' },
             occurredAt: now,

@@ -586,14 +586,11 @@ export function CapabilitiesSection({
         <PropertyList>
           <PropertyRow
             label="频道工具"
-            description="支持发送与引用、查历史、读文本附件、更新笔记，以及平台支持的撤回和戳一戳。还可以创建附件、查询附件信息。支持视觉时可查看历史图片。"
+            tip="可发送和引用消息、查阅历史、管理附件和更新笔记。撤回和戳一戳取决于平台支持。"
           >
             <Chip tone="ok">已启用</Chip>
           </PropertyRow>
-          <PropertyRow
-            label="子对话"
-            description="由 Antigravity 并行分析任务并向主对话汇报，共用账号额度。可以查看进度和结果，暂不支持单独停止。"
-          >
+          <PropertyRow label="子对话" description="可并行分析任务，共用账号额度。暂不支持单独停止。">
             <Switch
               label="子对话"
               checked={caps.subagents}
@@ -607,10 +604,7 @@ export function CapabilitiesSection({
               onCheckedChange={(checked) => setCapability('scheduledTasks', checked)}
             />
           </PropertyRow>
-          <PropertyRow
-            label="NXT 工具授权"
-            description="允许调用已启用的扩展和 MCP 工具。工具结果会发给 Google。动态创造、完整文件访问和编排模式仍不可用。"
-          >
+          <PropertyRow label="NXT 工具授权" description="允许使用已启用的扩展和 MCP 工具。工具结果会发送给 Google。">
             <Switch
               label="NXT 工具授权"
               checked={!!caps.acpHostTools}
@@ -623,8 +617,7 @@ export function CapabilitiesSection({
                       ? '现有命令权限和关联账号也会生效。'
                       : caps.fileTools
                         ? '现有工作区文件权限也会生效。'
-                        : '') +
-                    '启用前请核对授权范围。',
+                        : ''),
                   () =>
                     update((current) => ({
                       ...current,
@@ -645,7 +638,7 @@ export function CapabilitiesSection({
               </PropertyRow>
               <PropertyRow
                 label="网页搜索"
-                description={availability.webSearch.unavailableReason ?? '使用已配置的搜索服务，可能产生额外费用。'}
+                description={availability.webSearch.unavailableReason ?? '搜索可能产生额外费用。'}
               >
                 <Switch
                   label="网页搜索"
@@ -654,14 +647,14 @@ export function CapabilitiesSection({
                   onCheckedChange={(value) => setCapability('webSearch', value)}
                 />
               </PropertyRow>
-              <PropertyRow label="工作区文件" description="可在此智能体的工作区中读写文件，所有绑定频道共用这个目录。">
+              <PropertyRow label="工作区文件" description="所有绑定频道共用工作区中的文件。">
                 <Switch
                   label="工作区文件"
                   checked={caps.fileTools}
                   onCheckedChange={(value) => setAccess('fileTools', value)}
                 />
               </PropertyRow>
-              <PropertyRow label="运行命令" description="使用 NXT 工作区和命令权限。开启后可以使用已授权的账号和凭据。">
+              <PropertyRow label="运行命令" description="命令可以使用已授权的账号和凭据。">
                 <Switch
                   label="运行命令"
                   checked={caps.developmentShell}

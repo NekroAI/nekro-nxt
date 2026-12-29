@@ -12,9 +12,24 @@ import { AcpDriver, AcpReplyError } from './driver.js'
 import { AcpJournal } from '@nekro-nxt/storage-sqlite'
 import { AcpChannel } from './channel.js'
 import type { AcpPort } from './tools.js'
-import { configureSession, defaultModel, AcpConfigError } from './model.js'
+import { availableOptions, configureSession, defaultModel, AcpConfigError } from './model.js'
 import { launchAntigravity, type AcpLaunch } from './transport.js'
 
+type Catalog = HostApiResponse<'antigravityOptions'>
+const catalogLifetime = 5 * 60_000
+function catalogOf(settings: ReturnType<typeof availableOptions>, image: boolean, audio: boolean): Catalog | undefined {
+  const options = settings.find((o) => o.id === 'model')
+  const levels = settings.find((o) => o.id === 'thought_level')
+  if (!options?.values.includes(options.current)) return
+  return {
+    models: options.values,
+    model: options.current,
+    efforts: levels?.values ?? [],
+    ...(levels ? { effort: levels.current } : {}),
+    image,
+    audio,
+  }
+}
 type Opening = Parameters<AgentSessionDriver['createSession']>[0]
 type Peer = {
   key: string
@@ -29,10 +44,10 @@ const message = (error: unknown) =>
   error instanceof AcpConfigError
     ? error.message
     : error instanceof RequestError && error.code === -32000
-      ? '请在「设置 → 运行引擎 → Antigravity」登录独立账号。'
+      ? '尚未登录。请在「设置 → 运行引擎 → Antigravity」中登录。'
       : error instanceof RequestError && error.code === -32002
         ? '找不到原来的 Antigravity 会话。请清空上下文后重试。'
-        : 'Antigravity 连接失败。请检查独立账号、Docker 和网络。'
+        : '无法连接 Antigravity，请检查登录状态和网络。'
 
 // Bind by immutable revision at creation, then by the persisted local session id, even after the agent changes engines.
 export class SessionRouter implements AgentSessionDriver {
@@ -49,7 +64,8 @@ export class SessionRouter implements AgentSessionDriver {
   private disposed = false
   private readonly dirty = new Set<ChannelId>()
   private timer: NodeJS.Timeout | undefined
-  private readonly runningChecks = new Map<string, Promise<HostApiResponse<'antigravityOptions'>>>()
+  private readonly runningChecks = new Map<string, Promise<Catalog>>()
+  private readonly catalogs = new Map<string, { at: number; version: number; value: Catalog }>()
   constructor(
     private readonly dsh: AgentSessionDriver,
     private readonly repository: SqliteCoreRepository,
@@ -88,7 +104,7 @@ export class SessionRouter implements AgentSessionDriver {
     const old = this.peers.get(key)
     if (old) await this.stop(old)
     await this.retiring.get(key)
-    if (this.disposed || this.changingAccount) throw new AcpConfigError('服务正在切换。')
+    if (this.disposed || this.changingAccount) throw new AcpConfigError('服务正在重启，请稍后重试。')
     let driver: AcpDriver | undefined
     const transport = await this.launch(key === 'catalog' ? undefined : (event) => driver?.hook(event) ?? false)
     const app = client()
@@ -115,7 +131,7 @@ export class SessionRouter implements AgentSessionDriver {
         !('append' in meta.systemPrompt) ||
         meta.systemPrompt.append !== true
       )
-        throw new AcpConfigError('当前 Antigravity 版本缺少必要的会话能力，请更新服务端镜像。')
+        throw new AcpConfigError('当前版本不支持此操作，请联系管理员更新 Antigravity。')
       const folder = join(this.root, 'antigravity')
       mkdirSync(folder, { recursive: true, mode: 0o700 })
       this.journal ??= new AcpJournal(join(folder, 'sessions.sqlite'), this.repository)
@@ -134,7 +150,7 @@ export class SessionRouter implements AgentSessionDriver {
         () => connection.close(),
         (error) => {
           if (error instanceof RequestError && error.code === -32000)
-            this.account.warn('login', '独立账号需要重新登录。')
+            this.account.warn('login', '登录已失效，请重新登录。')
           else if (this.launch === launchAntigravity) this.account.checkAfterTurn()
         },
       )
@@ -217,14 +233,37 @@ export class SessionRouter implements AgentSessionDriver {
     return job
   }
 
-  options(model?: string) {
+  options(model?: string, refresh = false): Promise<Catalog> {
+    if (this.changingAccount || this.disposed)
+      return Promise.reject(new AcpConfigError('正在更新登录状态，请稍后重试。'))
     const key = model ?? defaultModel.model
+    const version = this.account.version
+    const cached = this.catalogs.get(key)
+    if (!refresh && cached?.version === version)
+      return Promise.resolve(
+        Date.now() - cached.at < catalogLifetime ? cached.value : { ...cached.value, recheck: true },
+      )
     const existing = this.runningChecks.get(key)
     if (existing) return existing
     const task = this.inspect(key)
+      .then(({ initial, value }) => {
+        if (version === this.account.version) {
+          const at = Date.now()
+          for (const [id, item] of this.catalogs) {
+            if (item.version !== version || !value.models.includes(item.value.model)) this.catalogs.delete(id)
+          }
+          if (initial) {
+            this.catalogs.set(defaultModel.model, { at, version, value: initial })
+            this.catalogs.set(initial.model, { at, version, value: initial })
+          }
+          this.catalogs.set(value.model, { at, version, value })
+        }
+        return value
+      })
       .catch((error: unknown) => {
+        this.catalogs.clear()
         if (error instanceof RequestError && error.code === -32000) {
-          this.account.warn('login', '独立账号需要重新登录。')
+          this.account.warn('login', '登录已失效，请重新登录。')
           this.peers.get('catalog')?.connection.close()
         }
         throw new AcpConfigError(message(error))
@@ -233,7 +272,7 @@ export class SessionRouter implements AgentSessionDriver {
     this.runningChecks.set(key, task)
     return task
   }
-  private async inspect(model: string): Promise<HostApiResponse<'antigravityOptions'>> {
+  private async inspect(model: string) {
     const { connection, image, audio } = await this.ready()
     const ctx = connection.agent
     const { sessionId, configOptions } = await this.limited(
@@ -245,23 +284,18 @@ export class SessionRouter implements AgentSessionDriver {
         connection,
         configureSession(ctx, sessionId, configOptions ?? [], { ...defaultModel, model }),
       )
-      const options = settings.find((o) => o.id === 'model')
-      const levels = settings.find((o) => o.id === 'thought_level')
-      if (!options?.values.includes(options.current)) throw new AcpConfigError('Antigravity 没有返回可用模型。')
-      return {
-        models: options.values,
-        model: options.current,
-        efforts: levels?.values ?? [],
-        ...(levels ? { effort: levels.current } : {}),
-        image,
-        audio,
-      }
+      const value = catalogOf(settings, image, audio)
+      if (!value) throw new AcpConfigError('没有可用的模型，请检查 Antigravity 账号。')
+      const initial =
+        model === defaultModel.model ? value : catalogOf(availableOptions(configOptions ?? []), image, audio)
+      return { value, initial }
     } finally {
       await this.limited(connection, ctx.request('session/close', { sessionId }))
     }
   }
   async validate(selection: AgentModelSelection) {
-    const available = await this.options(selection.model)
+    // Never authorize a saved revision from the display cache.
+    const available = await this.options(selection.model, true)
     if (
       selection.model !== available.model ||
       (selection.reasoningEffort && !available.efforts.includes(selection.reasoningEffort))
@@ -269,6 +303,9 @@ export class SessionRouter implements AgentSessionDriver {
       throw new AcpConfigError('请重新选择 Antigravity 模型和思考强度。')
   }
   async compatibility(selection: AgentModelSelection) {
+    // Existing Antigravity agents already need a live catalog on startup. Read sign-in state in parallel.
+    if (this.launch === launchAntigravity && !this.changingAccount)
+      void this.account.request({ action: 'status' }).catch(() => undefined)
     try {
       await this.validate(selection)
       return undefined
@@ -285,7 +322,7 @@ export class SessionRouter implements AgentSessionDriver {
       this.owners.set(id, input)
       return id
     } catch (error) {
-      if (error instanceof RequestError && error.code === -32000) this.account.warn('login', '独立账号需要重新登录。')
+      if (error instanceof RequestError && error.code === -32000) this.account.warn('login', '登录已失效，请重新登录。')
       const peer = this.peers.get(key)
       if (peer && !peer.driver.sessions.size) await this.stop(peer).catch(() => undefined)
       throw new SessionModelUnavailableError(message(error))

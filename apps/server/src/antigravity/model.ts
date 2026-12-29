@@ -27,6 +27,7 @@ export async function configureSession(
 ) {
   if (selection.provider !== defaultModel.provider)
     throw new AcpConfigError('Antigravity 会话只能使用 Antigravity 模型。')
+  const labels = { model: '模型', thought_level: '思考强度', mode: '运行模式' } as const
   const settings = [
     ['model', selection.model === defaultModel.model ? undefined : selection.model],
     ['thought_level', selection.reasoningEffort],
@@ -37,13 +38,14 @@ export async function configureSession(
     if (value === undefined) continue
     const option = options.find((o) => o.id === id)
     if (option?.current === value) continue
-    if (!option?.values.includes(value)) throw new AcpConfigError('当前会话不支持所选 ' + id + '。请刷新模型列表。')
+    if (!option?.values.includes(value))
+      throw new AcpConfigError('所选' + labels[id] + '不可用，请刷新模型列表后重试。')
     const changed = await ctx.request('session/set_config_option', { sessionId, configId: id, value })
     options = availableOptions(changed.configOptions)
   }
   for (const [id, value] of settings) {
     if (value !== undefined && !options.some((o) => o.id === id && o.current === value))
-      throw new AcpConfigError('无法确认会话的 ' + id + '，已停止。')
+      throw new AcpConfigError('无法切换' + labels[id] + '，请刷新模型列表后重试。')
   }
   return options
 }

@@ -15,10 +15,15 @@ for (const width of [375, 1440]) {
       await installWorkspaceRoutes(page, () => productSnapshot)
       await page.route('**/api/snapshot', (route) => route.fulfill({ json: productSnapshot }))
       let failed = true
+      let retried = false
       await page.route('**/api/antigravity/options', (route) => {
         if (failed)
-          return route.fulfill({ status: 400, json: { error: { code: 'offline', message: '独立账号尚未登录。' } } })
+          return route.fulfill({
+            status: 400,
+            json: { error: { code: 'offline', message: '尚未登录，请先登录 Antigravity。' } },
+          })
         const body = HostApiContracts.antigravityOptions.parseRequest(route.request().postDataJSON())
+        if (body.refresh) retried = true
         return route.fulfill({
           json: {
             model: body.model ?? '星图',
@@ -46,11 +51,12 @@ for (const width of [375, 1440]) {
       await page.getByRole('textbox', { name: '名称', exact: true }).fill('观星社')
       await page.getByRole('radio', { name: 'Antigravity' }).click()
       await expect(page.getByText('Antigravity 暂不支持动态创造。', { exact: false })).toBeVisible()
-      await expect(page.getByText('连接失败', { exact: true })).toBeVisible()
+      await expect(page.getByText('尚未登录，请先登录 Antigravity。', { exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: '创建并开始对话' })).toBeDisabled()
       failed = false
-      await page.getByRole('button', { name: '重新连接', exact: true }).click()
+      await page.getByRole('button', { name: '重试', exact: true }).click()
       await expect(page.getByRole('slider', { name: '思考强度' })).toBeVisible()
+      expect(retried).toBe(true)
       await page.getByRole('button', { name: '低', exact: true }).click()
       await expect(page.getByRole('button', { name: '创建并开始对话' })).toBeEnabled()
       await page
@@ -62,6 +68,7 @@ for (const width of [375, 1440]) {
       await expect(children).toHaveAttribute('aria-checked', 'true')
       await children.click()
       await expect(children).toHaveAttribute('aria-checked', 'false')
+      await expect(page.getByText(/独立账号|连接中/)).toHaveCount(0)
       const permission = page.getByRole('switch', { name: 'NXT 工具授权' })
       await expect(permission).toHaveAttribute('aria-checked', 'false')
       await permission.click()
@@ -90,7 +97,7 @@ for (const width of [375, 1440]) {
       await page.getByRole('radio', { name: 'Antigravity' }).click()
       await expect(page.getByRole('slider', { name: '思考强度' })).toBeVisible()
       await page.getByRole('radio', { name: 'DSH', exact: true }).click()
-      await expect(page.getByText('独立账号', { exact: true })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: '管理账号' })).toHaveCount(0)
       await expect(page.getByText('Antigravity 暂不支持动态创造。', { exact: false })).toHaveCount(0)
       await page.getByRole('radio', { name: 'Antigravity' }).click()
       await expect(page.getByRole('slider', { name: '思考强度' })).toBeVisible()
@@ -110,10 +117,12 @@ for (const width of [375, 1440]) {
     await installWorkspaceRoutes(page, () => productSnapshot)
     await page.route('**/api/snapshot', (route) => route.fulfill({ json: productSnapshot }))
     let logged = false
+    let manual = false
     const account = 'observatory@example.invalid'
     const id = 'f0000000-0000-4000-8000-000000000001'
     await page.route('**/api/antigravity/account', (route) => {
       const body = HostApiContracts.antigravityAccount.parseRequest(route.request().postDataJSON())
+      if (body.action === 'status' && body.refresh) manual = true
       if (body.action === 'start')
         return route.fulfill({
           json: {
@@ -155,6 +164,10 @@ for (const width of [375, 1440]) {
     await expect(page.getByRole('radiogroup', { name: '运行引擎' })).toBeVisible()
     await page.screenshot({ path: '.local/engines-' + width + '.png', animations: 'disabled' })
     await page.getByRole('radio', { name: 'Antigravity' }).click()
+    await expect(button('登录 Antigravity')).toBeVisible()
+    await expect(page.getByText(/独立账号|系统 agy|试验账号/)).toHaveCount(0)
+    await button('刷新状态').click()
+    await expect.poll(() => manual).toBe(true)
     await button('登录 Antigravity').click()
     await expect(button('完成登录')).toBeDisabled()
     await expect(page.locator('#agy-code')).toHaveAttribute('type', 'password')
@@ -169,7 +182,7 @@ for (const width of [375, 1440]) {
     await expect(page.getByText(account, { exact: false })).toBeVisible()
     await button('查询额度').click()
     await expect(page.getByText('75.6%')).toBeVisible()
-    await button('检查连接').click()
+    await button('查看模型').click()
     await expect(page.getByRole('combobox', { name: '可用模型' })).toHaveText('星图')
     await page.screenshot({ path: '.local/agy-quotas-' + width + '.png', animations: 'disabled' })
     await fits()
@@ -184,3 +197,54 @@ for (const width of [375, 1440]) {
     expect(errors).toEqual([])
   })
 }
+
+test('shows previous Antigravity results while checking and removes them on failure or logout', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await installSnapshotHealthRoutes(page, productSnapshot)
+  await installWorkspaceRoutes(page, () => productSnapshot)
+  await page.route('**/api/snapshot', (route) => route.fulfill({ json: productSnapshot }))
+  let finishStatus!: () => void
+  const status = new Promise<void>((resolve) => {
+    finishStatus = resolve
+  })
+  await page.route('**/api/antigravity/account', async (route) => {
+    const body = HostApiContracts.antigravityAccount.parseRequest(route.request().postDataJSON())
+    if (body.action === 'status' && body.refresh) {
+      await status
+      return route.fulfill({ json: { state: 'signed-out' } })
+    }
+    return route.fulfill({ json: { state: 'signed-in', account: 'sky@example.invalid', recheck: true } })
+  })
+  await page.goto('/settings/antigravity')
+  await expect(page.getByText('sky@example.invalid')).toBeVisible()
+  await expect(page.getByRole('button', { name: '切换账号' })).toBeDisabled()
+  await expect(page.getByText('已登录', { exact: true })).toHaveCount(0)
+  finishStatus()
+  await expect(page.getByRole('button', { name: '登录 Antigravity' })).toBeVisible()
+  await expect(page.getByText('sky@example.invalid')).toHaveCount(0)
+  let finishOptions!: () => void
+  const options = new Promise<void>((resolve) => {
+    finishOptions = resolve
+  })
+  await page.route('**/api/antigravity/options', async (route) => {
+    const body = HostApiContracts.antigravityOptions.parseRequest(route.request().postDataJSON())
+    if (body.refresh) {
+      await options
+      return route.fulfill({ status: 400, json: { error: { code: 'offline', message: '无法读取模型，请重试。' } } })
+    }
+    return route.fulfill({
+      json: { model: '星图', models: ['星图'], efforts: [], image: true, audio: false, recheck: true },
+    })
+  })
+  await page.goto('/agents/new')
+  await page.getByRole('textbox', { name: '名称', exact: true }).fill('天文台')
+  await page.getByRole('radio', { name: 'Antigravity' }).click()
+  const model = page.getByRole('combobox', { name: '主模型', exact: true })
+  await expect(model).toHaveText('星图')
+  await expect(page.getByRole('button', { name: '创建并开始对话' })).toBeDisabled()
+  finishOptions()
+  await expect(page.getByText('无法读取模型，请重试。')).toBeVisible()
+  await expect(model).toHaveCount(0)
+  expect(errors).toEqual([])
+})

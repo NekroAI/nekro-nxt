@@ -865,7 +865,7 @@ it('applies revision model settings in dependency order and rejects unsupported 
   await withLab(
     remote,
     async ({ receive, first, driver }) => {
-      await expect(receive(first, '未提交')).rejects.toThrow('thought_level')
+      await expect(receive(first, '未提交')).rejects.toThrow('所选思考强度不可用')
       expect(driver.responses).toHaveLength(0)
       expect(driver.sessions.size).toBe(0)
     },
