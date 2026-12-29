@@ -7,6 +7,7 @@ import {
   attentionDismissals,
   channelEvents,
   channelReadCursors,
+  channels,
   episodes,
   outboundIntents,
   outboundResolutions,
@@ -164,13 +165,22 @@ export function createProjectionRepository(database: DrizzleCoreDatabase) {
 
     getLatestOutbound(channelId: ChannelId): OutboundIntentRecord | undefined {
       const row = database
-        .select({ intent: outboundIntents })
+        // Let SQLite probe both history indexes instead of scanning every outbound for each channel.
+        .select()
         .from(outboundIntents)
-        .leftJoin(episodes, eq(episodes.id, outboundIntents.episodeId))
-        .where(or(eq(episodes.channelId, channelId), eq(outboundIntents.channelId, channelId)))
+        .where(
+          or(
+            inArray(
+              outboundIntents.episodeId,
+              database.select({ id: episodes.id }).from(episodes).where(eq(episodes.channelId, channelId)),
+            ),
+            eq(outboundIntents.channelId, channelId),
+          ),
+        )
         .orderBy(desc(outboundIntents.createdAt), desc(outboundIntents.id))
+        .limit(1)
         .get()
-      return row === undefined ? undefined : toIntent(row.intent)
+      return row === undefined ? undefined : toIntent(row)
     },
 
     /** Counts member messages after the position, reading at most `cap + 1` rows. */
@@ -206,6 +216,8 @@ export function createProjectionRepository(database: DrizzleCoreDatabase) {
         .from(channelEvents)
         .where(
           and(
+            // Bind the leading column of (channel_id, received_at, id) for bounded range scans.
+            inArray(channelEvents.channelId, database.select({ id: channels.id }).from(channels)),
             eq(channelEvents.kind, 'message-created'),
             visibleInbound,
             gte(channelEvents.receivedAt, from),

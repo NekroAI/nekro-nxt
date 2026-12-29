@@ -11,6 +11,7 @@ export default defineConfig({
   entry: {
     index: 'src/index.ts',
     main: 'src/main.ts',
+    'antigravity/hook-worker': 'src/antigravity/hook-worker.ts',
     'logs/storage-worker': 'src/logs/storage-worker.ts',
     'speech-engine-worker': 'src/speech-engine-worker.mjs',
   },

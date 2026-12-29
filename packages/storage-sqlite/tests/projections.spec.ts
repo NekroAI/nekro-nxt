@@ -175,6 +175,24 @@ describe('client workspace projections', () => {
       )
       expect(counts.get(other.id)).toBeUndefined()
       expect(repository.projections.getLatestOutbound(channel.id)?.createdAt).toBe(1_900)
+      expect(repository.projections.getLatestOutbound(other.id)).toBeUndefined()
+      const notice = OutboundIntentIdSchema.parse('out_TESTNOTICE')
+      repository.createOutboundPlan(
+        {
+          id: notice,
+          logicalMessageId: LogicalMessageIdSchema.parse('msg_TESTNOTICE'),
+          channelId: channel.id,
+          noticeKey: 'sample',
+          parts: [{ type: 'text', text: '频道通知' }],
+          state: 'planned',
+          createdAt: 1950,
+        },
+        [],
+      )
+      expect(repository.projections.getLatestOutbound(channel.id)?.id).toBe(notice)
+      const newer = outbound(2000, ['sent'])
+      expect(repository.projections.getLatestOutbound(channel.id)?.id).toBe(newer)
+      expect(repository.projections.getLatestOutbound(other.id)).toBeUndefined()
     } finally {
       database.close()
     }

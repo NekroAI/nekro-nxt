@@ -81,6 +81,7 @@ export class AcpDriver implements AgentSessionDriver {
     private readonly changed: (channel: ChannelId) => void = () => {},
     private readonly disconnect?: () => void,
     private readonly afterTurn?: (failure?: Error) => void,
+    private readonly activateHooks?: (remote: string, signal: AbortSignal) => void,
   ) {}
 
   hook(event: ChildHook) {
@@ -359,6 +360,7 @@ export class AcpDriver implements AgentSessionDriver {
     let reason: 'completed' | 'interrupted' | 'error' = 'error'
     let response: Response = 'none'
     try {
+      this.activateHooks?.(s.remote, turn.abort.signal)
       // agy can settle the initial RPC during steering while the MCP tool is still running.
       const first = await this.prompt(s, input, 'initial')
       turn.accepting = false

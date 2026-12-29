@@ -9,7 +9,11 @@ import { ndJsonStream, type AgentApp, type Stream } from '@agentclientprotocol/s
 import { openChildHooks, type HookReceiver } from './child-hooks.js'
 import { AcpConfigError } from './model.js'
 
-export type AcpLaunch = (receive?: HookReceiver) => Promise<{ target: Stream | AgentApp; close: () => Promise<void> }>
+export type AcpLaunch = (receive?: HookReceiver) => Promise<{
+  target: Stream | AgentApp
+  close: () => Promise<void>
+  activate?: (remote: string, signal: AbortSignal) => void
+}>
 const docker = promisify(execFile)
 const image = 'nxt-agy:1.6.5'
 export const toolNames = [
@@ -119,8 +123,16 @@ export const launchAntigravity: AcpLaunch = async (receive) => {
     proc.on('error', () => proc.stdout.destroy())
     proc.stdin.on('error', () => {})
     const target = dockerStream(proc)
+    if (listener) {
+      const disconnect = () => {
+        if (!proc.stdout.destroyed && !proc.stdout.readableEnded) proc.stdout.destroy(new Error('工具检查服务已停止。'))
+      }
+      if (listener.stopped.aborted) disconnect()
+      else listener.stopped.addEventListener('abort', disconnect, { once: true })
+    }
     return {
       target,
+      ...(listener ? { activate: listener.activate } : {}),
       async close() {
         proc.stdin.end()
         const timeout = setTimeout(

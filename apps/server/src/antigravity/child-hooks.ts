@@ -1,71 +1,66 @@
 import { randomBytes } from 'node:crypto'
+import { Worker } from 'node:worker_threads'
 import { once } from 'node:events'
-import { createServer, type Socket } from 'node:net'
-import { z } from 'zod'
-
-const hook = z.object({
-  hookEventName: z.enum(['SessionStart', 'PreToolUse', 'PostToolUse', 'Stop']),
-  conversationId: z.string().min(1).max(200),
-  rootConversationId: z.string().min(1).max(200),
-  modelName: z.string().max(200).optional(),
-  toolCall: z
-    .object({ id: z.string(), name: z.string(), args: z.record(z.string(), z.unknown()).optional() })
-    .optional(),
-  error: z.string().optional(),
-  result: z.unknown().optional(),
-  fullyIdle: z.boolean().optional(),
-  terminationReason: z.string().optional(),
-})
-export type ChildHook = z.output<typeof hook>
+import type { ChildHook } from './hook-worker.js'
+export type { ChildHook }
 export type HookReceiver = (event: ChildHook) => boolean
-const denial = '{"decision":"deny","reason":"当前会话未授权这项操作。"}'
+const denied = '{"decision":"deny","reason":"当前会话未授权这项操作。"}'
+const invalid = '{"decision":"deny","reason":"无法识别工具请求，本次未执行。"}'
+const unavailable = '{"decision":"deny","reason":"暂时无法检查工具权限，本次未执行。请稍后重试。"}'
 
-// The pinned image has bash but no JSON runtime. A per-peer socket parses JSON in NXT.
-// No user text is interpolated into the command. Only a fixed decision travels back.
+// A slow synchronous host query must not exhaust the CLI hook deadline for channel replies.
 export async function openChildHooks(receive: HookReceiver) {
   const token = randomBytes(32).toString('hex')
-  const sockets = new Set<Socket>()
-  const server = createServer((socket) => {
-    sockets.add(socket)
-    socket.on('close', () => sockets.delete(socket))
-    socket.on('error', () => socket.destroy())
-    socket.setTimeout(5000, () => socket.destroy())
-    let data = ''
-    socket.setEncoding('utf8')
-    socket.on('data', (chunk: string) => {
-      data += chunk
-      if (data.length > 1024 * 1024 || (data.length > token.length && !data.startsWith(token + '\n')))
-        return void socket.destroy()
-      if (!data.endsWith('\n.\n')) return
-      socket.pause()
-      let allow = false
-      try {
-        if (data.startsWith(token + '\n')) allow = receive(hook.parse(JSON.parse(data.slice(token.length + 1, -3))))
-      } catch {
-        /* Drop malformed or out-of-scope events without logging the payload. */
-      }
-      socket.end((allow ? '{}' : denial) + '\n')
-    })
+  const source = new URL(import.meta.url).pathname.endsWith('.ts')
+  const worker = new Worker(new URL(source ? './hook-worker.ts' : './antigravity/hook-worker.mjs', import.meta.url), {
+    execArgv: [],
+    workerData: { token, denied, invalid },
   })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error('无法启动子对话通知服务。')
+  const ready = await once(worker, 'message', { signal: AbortSignal.timeout(10000) }).catch(async (error: unknown) => {
+    await worker.terminate()
+    throw error
+  })
+  const address: unknown = ready[0]
+  if (!address || typeof address !== 'object' || !('port' in address) || typeof address.port !== 'number') {
+    await worker.terminate()
+    throw new Error('无法启动工具检查服务。')
+  }
+  // Retire a disconnected peer rather than keeping a channel with no working checks.
+  const stopped = new AbortController()
+  worker.once('error', () => stopped.abort())
+  worker.once('exit', () => stopped.abort())
+  worker.on('message', ({ id, event }: { id: number; event: ChildHook }) => {
+    let allow = false
+    try {
+      allow = receive(event)
+    } catch {
+      /* Never log hook payloads. */
+    }
+    worker.postMessage({ id, allow })
+  })
   const send =
     'exec 3<>/dev/tcp/host.docker.internal/' +
     address.port +
     ' && { echo ' +
     token +
     '; cat; echo; echo .; } >&3 && IFS= read -r -t 4 answer <&3 && echo "$answer"'
-  const command = "timeout 5 bash -c '" + send + "' 2>/dev/null || echo '" + denial + "'"
+  const command = "timeout 5 bash -c '" + send + "' 2>/dev/null || echo '" + unavailable + "'"
   const handlers = [{ type: 'command', command }]
   const tools = [{ matcher: '.*', hooks: handlers }]
   return {
+    stopped: stopped.signal,
     config: { 'nekro-nxt': { SessionStart: handlers, PreToolUse: tools, PostToolUse: tools, Stop: handlers } },
-    close: () =>
-      new Promise<void>((resolve) => {
-        server.close(() => resolve())
-        for (const socket of sockets) socket.destroy()
-      }),
+    activate(this: void, remote: string, signal: AbortSignal) {
+      const active = new Int32Array(new SharedArrayBuffer(4))
+      if (!signal.aborted) {
+        Atomics.store(active, 0, 1)
+        // Revoke synchronously even if a new prompt is already queued in the worker.
+        signal.addEventListener('abort', () => Atomics.store(active, 0, 0), { once: true })
+      }
+      worker.postMessage({ remote, active })
+    },
+    close: async () => {
+      await worker.terminate()
+    },
   }
 }

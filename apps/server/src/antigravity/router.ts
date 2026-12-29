@@ -163,6 +163,7 @@ export class SessionRouter implements AgentSessionDriver {
             this.account.warn('login', '登录已失效，请重新登录。')
           else if (this.launch === launchAntigravity) this.account.checkAfterTurn()
         },
+        transport.activate,
       )
       const peer = {
         key,
