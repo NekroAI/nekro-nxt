@@ -1,16 +1,19 @@
+import { createChannelAssetFromBytes } from '../../src/index.js'
+import sharp from 'sharp'
+import { encodeSpeechWav } from '../../src/speech-audio.js'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { ChannelRuntimeProjectionSchema } from '@nekro-nxt/contracts'
-import { agent, RequestError, type McpServerHttp } from '@agentclientprotocol/sdk'
+import { agent, RequestError, type ContentBlock, type McpServerHttp } from '@agentclientprotocol/sdk'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { expect, it, vi } from 'vitest'
 import { checkScenario } from './scenario.js'
-import { withLab, checkConversation, withTrialFiles } from './lab.js'
+import { withLab, checkConversation, checkGroup, withTrialFiles } from './lab.js'
 import { dockerArgs, trialSettings, usageStatus } from './container.js'
 import { persona } from './driver.js'
 
-async function invoke(endpoint: McpServerHttp, name: string, args: Record<string, string>) {
+async function invoke(endpoint: McpServerHttp, name: string, args: Record<string, unknown>) {
   const client = new Client({ name: 'fictional', version: '1.0.0' })
   try {
     await client.connect(
@@ -34,7 +37,8 @@ function checkpoint() {
   return { promise, resolve }
 }
 
-function fixture() {
+type Script = (endpoint: McpServerHttp, text: string, blocks: ContentBlock[]) => Promise<void>
+function fixture(script?: Script) {
   const endpoints = new Map<string, McpServerHttp>()
   const prompts: string[] = []
   const keys = new Map<string, string>()
@@ -48,6 +52,7 @@ function fixture() {
       protocolVersion: 1,
       agentCapabilities: {
         mcpCapabilities: { http: true },
+        promptCapabilities: { image: true, audio: true },
         sessionCapabilities: { close: {}, resume: {} },
         _meta: { antigravity: { systemPrompt: { append: true } } },
       },
@@ -55,7 +60,7 @@ function fixture() {
     .onRequest('session/new', ({ params }) => {
       const mcp = params.mcpServers[0]
       if (!mcp || !('type' in mcp) || mcp.type !== 'http') throw new Error('Expected HTTP MCP')
-      expect(params._meta).toEqual({ antigravity: { systemPrompt: { append: persona } } })
+      if (!script) expect(params._meta).toEqual({ antigravity: { systemPrompt: { append: persona } } })
       const sessionId = 'test-' + endpoints.size
       endpoints.set(sessionId, mcp)
       return { sessionId }
@@ -80,6 +85,14 @@ function fixture() {
         sessionId,
         update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '内部轨迹' } },
       })
+      if (script) {
+        await client.notify('session/update', {
+          sessionId,
+          update: { sessionUpdate: 'usage_update', size: 8000, used: 420 },
+        })
+        await script(endpoint, first.text, params.prompt)
+        return { stopReason: 'end_turn' }
+      }
       if (text.endsWith('等补充')) {
         started.resolve()
         await initialDone.promise
@@ -123,13 +136,13 @@ function fixture() {
         await unblock.promise
         return { stopReason: 'end_turn' }
       }
-      if (text.endsWith('阻塞')) {
+      if (text.split('\n')[0]?.endsWith('阻塞')) {
         started.resolve()
         await unblock.promise
         expect((await invoke(endpoint, 'send_channel_message', { text: '取消后迟到的消息' })).isError).toBe(true)
         return { stopReason: 'cancelled' }
       }
-      if (text.endsWith('无工具')) return { stopReason: 'end_turn' }
+      if (text.endsWith('无工具') || text.startsWith('刚才没有收到频道通信回执')) return { stopReason: 'end_turn' }
       if (text.endsWith('静默')) {
         const answer = await client.request('session/request_permission', {
           sessionId,
@@ -160,7 +173,9 @@ function fixture() {
           await unblock.promise
           return { stopReason: 'cancelled' }
         }
-        expect((await invoke(endpoint, 'send_channel_message', { text: '重复' })).isError).toBe(true)
+        expect((await invoke(endpoint, 'send_channel_message', { text: keys.get(sessionId) ?? text })).isError).toBe(
+          true,
+        )
       }
       return { stopReason: 'end_turn' }
     })
@@ -208,7 +223,7 @@ it('uses the real channel outbox with distinct, revocable MCP capabilities per E
       [second, '南星'],
     ] as const) {
       const delivery = adapter.deliveries.find((d) => d.channelId === channelId)!
-      expect(delivery.parts).toEqual([{ type: 'text', text: '频道成员说：' + text }])
+      expect(delivery.parts[0]).toHaveProperty('text', expect.stringContaining('：' + text))
       expect(repository.getChannelHistoryEntryByLogicalMessageId(channelId, delivery.logicalMessageId)?.source).toEqual(
         'outbound-intent',
       )
@@ -231,6 +246,7 @@ it('does not forward text, silently grant permissions or treat finish as a deliv
     expect(driver.turns[0]?.response).toBe('finished')
     await receive(first, '无工具')
     await expect(driver.whenIdle(id)).rejects.toThrow('缺少通信工具回执')
+    expect(driver.responses.filter((r) => r.request === 'correction')).toHaveLength(2)
     expect(adapter.deliveries).toHaveLength(0)
     expect(driver.snapshot(id).turns.at(-1)).toMatchObject({
       responseState: 'protocol-failed',
@@ -257,7 +273,7 @@ it('queues arrivals without blocking the lane and holds them across an explicit 
     expect(adapter.deliveries).toHaveLength(0)
     expect(await receive(first, '继续')).toBe(id)
     await driver.whenIdle(id)
-    expect(prompts).toEqual(['频道成员说：阻塞', '频道成员说：排队', '频道成员说：继续'])
+    expect(prompts.map((p) => p.split('：').at(-1))).toEqual(['阻塞', '排队', '继续'])
     expect(adapter.deliveries).toHaveLength(2)
   })
 })
@@ -281,10 +297,10 @@ it('distinguishes account verification from missing login without returning acco
 })
 
 it('never mounts the host HOME, project or local agy and runs the empty probe offline', () => {
-  expect(trialSettings.permissions.allow).toEqual([
-    'mcp(nekro_nxt/send_channel_message)',
-    'mcp(nekro_nxt/finish_channel_turn)',
-  ])
+  expect(trialSettings.permissions.allow).toHaveLength(8)
+  expect(trialSettings.permissions.allow).toEqual(
+    expect.arrayContaining(['mcp(nekro_nxt/send_channel_message)', 'mcp(nekro_nxt/finish_channel_turn)']),
+  )
   expect(trialSettings.permissions.deny).toContain('command(*)')
   for (const mode of ['probe', 'live', 'login', 'check'] as const) {
     const args = dockerArgs(mode)
@@ -404,7 +420,7 @@ it('keeps a confirmed delivery across a crash snapshot and never resubmits the u
         expect(repository.listChannelHistory(first).filter((e) => e.source === 'outbound-intent')).toHaveLength(1)
         await receive(first, '恢复')
         await driver.whenIdle(id)
-        expect(prompts).toEqual(['频道成员说：已发未返回', '频道成员说：尚未提交', '频道成员说：恢复'])
+        expect(prompts.map((p) => p.split('：').at(-1))).toEqual(['已发未返回', '尚未提交', '恢复'])
         expect(adapter.deliveries).toHaveLength(2)
       },
       { directory: recovered },
@@ -435,7 +451,8 @@ it('clears an Episode without restoring its agent memory into a fresh one', asyn
     const next = await receive(first, '重新开始')
     await driver.whenIdle(next)
     expect(id).not.toBe(next)
-    expect(adapter.deliveries.at(-1)?.parts).toEqual([{ type: 'text', text: '频道成员说：重新开始' }])
+    expect(adapter.deliveries.at(-1)?.parts[0]).toHaveProperty('text', expect.stringContaining('：重新开始'))
+    expect(JSON.stringify(adapter.deliveries.at(-1)?.parts)).not.toContain('星图-54632')
   })
 })
 
@@ -477,5 +494,507 @@ it('rejects unavailable remote sessions without silently replacing them or repla
     ).rejects.toMatchObject({ code: -32002 })
     expect(endpoints.size).toBe(0)
     expect(prompts).toHaveLength(1)
+  })
+})
+
+it('reads a scoped text attachment and quotes and mentions the right member using the live group scenario', async () => {
+  const { remote } = fixture(async (endpoint, text) => {
+    const assetId = /ast_\w+/.exec(text)?.[0]
+    const memberId = /mbr_\w+/.exec(text)?.[0]
+    const replyTo = /msg_\w+/.exec(text)?.[0]
+    const result = await invoke(endpoint, 'asset_read_text', { assetId })
+    const code = /晨星-\d+/u.exec(JSON.stringify(result.content))?.[0]
+    await invoke(endpoint, 'send_channel_message', { replyTo, parts: [{ type: 'mention', memberId }, { text: code }] })
+  })
+  await withLab(remote, async (lab) => {
+    expect(await checkGroup(lab)).toEqual({ read: true, mentioned: true, replied: true, delivered: true })
+    const projection = ChannelRuntimeProjectionSchema.parse(lab.driver.snapshot(lab.session(lab.first)))
+    expect(projection.occupancy).toMatchObject({ projectedTokens: 420, contextWindow: 8000 })
+  })
+})
+
+it('serializes distinct sends, rejects duplicates, caps a turn, and closes it explicitly', async () => {
+  const { remote } = fixture(async (endpoint) => {
+    const send = (text: string) => invoke(endpoint, 'send_channel_message', { text })
+    expect((await send('第一条')).isError).not.toBe(true)
+    expect((await send('第一条')).isError).toBe(true)
+    for (const text of ['二', '三', '四', '五']) expect((await send(text)).isError).not.toBe(true)
+    expect((await send('六')).isError).toBe(true)
+    await invoke(endpoint, 'finish_channel_turn', {})
+    expect((await send('迟到')).isError).toBe(true)
+  })
+  await withLab(remote, async ({ driver, receive, first, adapter }) => {
+    const id = await receive(first, '分开发')
+    await driver.whenIdle(id)
+    expect(adapter.deliveries.map((d) => d.parts[0])).toEqual(
+      ['第一条', '二', '三', '四', '五'].map((text) => ({ type: 'text', text })),
+    )
+    expect(new Set(adapter.deliveries.map((d) => d.logicalMessageId)).size).toBe(5)
+    expect(driver.snapshot(id).turns[0]).toMatchObject({ producedReply: true, responseState: 'sent' })
+  })
+})
+
+it('rejects cross-channel targets, reads only own history and enforces the notes lock', async () => {
+  let foreignMember = '',
+    foreignMessage = '',
+    foreignFile = ''
+  const { remote } = fixture(async (endpoint, text) => {
+    if (text.includes('远处')) {
+      await invoke(endpoint, 'send_channel_message', { text: '远处的口令' })
+      return
+    }
+    for (const args of [
+      { replyTo: foreignMessage, text: '跨频道' },
+      { parts: [{ type: 'mention', memberId: foreignMember }] },
+      { parts: [{ type: 'quote', messageId: foreignMessage }] },
+      { parts: [{ type: 'file', assetId: foreignFile }] },
+      { text: '不能指定目标', channelId: 'other' },
+    ])
+      expect((await invoke(endpoint, 'send_channel_message', args)).isError).toBe(true)
+    for (const [name, args] of [
+      ['asset_read_text', { assetId: foreignFile }],
+      ['notes_update', { text: '写入失败' }],
+      ['notes_update', { text: '写入失败', about: foreignMember }],
+      ['retract_channel_message', { logicalMessageId: foreignMessage }],
+      ['nudge_channel_member', { memberId: foreignMember }],
+    ] as const)
+      expect((await invoke(endpoint, name, args)).isError).toBe(true)
+    expect(JSON.stringify((await invoke(endpoint, 'conversation_history_read', { sender: '小夏' })).content)).toContain(
+      '星盘',
+    )
+    expect(
+      JSON.stringify((await invoke(endpoint, 'conversation_history_search', { query: '口令' })).content),
+    ).not.toContain('远处')
+    await invoke(endpoint, 'finish_channel_turn', {})
+  })
+  await withLab(remote, async ({ driver, receive, first, second, member, adapter, assets, repository, context }) => {
+    const foreign = member(second, '小夏')
+    foreignMember = foreign
+    const { assetId } = await createChannelAssetFromBytes({
+      channelId: second,
+      assets: repository,
+      assetService: assets,
+      bytes: Buffer.from('附件'),
+    })
+    foreignFile = assetId
+    await driver.whenIdle(await receive(second, '远处', foreign))
+    foreignMessage = adapter.deliveries[0]!.logicalMessageId
+    context.prompts.saveByAdmin({
+      channelId: first,
+      kind: 'notes',
+      locked: true,
+      document: { version: 1, segments: [{ type: 'text', text: '已锁定' }] },
+      expectedRevision: 0,
+    })
+    await driver.whenIdle(await receive(first, '星盘', member(first, '小夏')))
+    expect(adapter.deliveries).toHaveLength(1)
+    expect(adapter.retractions).toHaveLength(0)
+    expect(adapter.nudges).toHaveLength(0)
+    expect(context.prompts.current(first, 'notes')?.revision).toBe(1)
+  })
+})
+
+it('reuses the channel interaction policies and carries notes, quote content and administrator identity into the next input', async () => {
+  let count = 0
+  const { remote } = fixture(async (endpoint, text) => {
+    if (++count === 1) {
+      const memberId = /mbr_\w+/.exec(text)?.[0]
+      expect((await invoke(endpoint, 'notes_update', { text: '周日观测' })).isError).not.toBe(true)
+      expect((await invoke(endpoint, 'notes_update', { text: '喜爱星图', about: memberId })).isError).not.toBe(true)
+      expect((await invoke(endpoint, 'nudge_channel_member', { memberId })).isError).not.toBe(true)
+      const result = await invoke(endpoint, 'send_channel_message', { text: '临时消息' })
+      const logicalMessageId = /msg_\w+/.exec(JSON.stringify(result.content))?.[0]
+      expect((await invoke(endpoint, 'retract_channel_message', { logicalMessageId })).isError).not.toBe(true)
+    } else {
+      for (const expected of ['周日观测', '喜爱星图', '管理员用你的账号', '改在桥边', '引用', '临时消息', '小夏'])
+        expect(text).toContain(expected)
+      await invoke(endpoint, 'finish_channel_turn', {})
+    }
+  })
+  await withLab(remote, async ({ first, member, receive, driver, runtime, adapter, core }) => {
+    const sender = member(first, '小夏')
+    const id = await receive(first, '今晚有空吗', sender)
+    await driver.whenIdle(id)
+    expect(adapter.nudges).toEqual([sender])
+    expect(adapter.retractions).toHaveLength(1)
+    await runtime.sendAdminConsoleMessage({ channelId: first, parts: [{ type: 'text', text: '改在桥边' }] })
+    await receive(
+      first,
+      [
+        { type: 'quote', messageId: adapter.deliveries[0]!.logicalMessageId },
+        { type: 'mention', memberId: core.ensureSelfChannelMember(first).id },
+        { type: 'text', text: '收到' },
+      ],
+      sender,
+    )
+    await driver.whenIdle(id)
+    expect(count).toBe(2)
+  })
+})
+
+it('embeds only authorized media once per input and keeps a text reference when the picture budget is zero', async () => {
+  const seen: ContentBlock[][] = []
+  const { remote } = fixture(async (endpoint, _text, blocks) => {
+    seen.push(blocks)
+    await invoke(endpoint, 'finish_channel_turn', {})
+  })
+  await withLab(remote, async ({ first, second, receive, driver, assets, repository }) => {
+    const data = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#208070' } })
+      .png()
+      .toBuffer()
+    const { assetId } = await createChannelAssetFromBytes({
+      channelId: first,
+      assets: repository,
+      assetService: assets,
+      bytes: data,
+    })
+    const audioData = encodeSpeechWav(new Int16Array(1600))
+    const audio = await createChannelAssetFromBytes({
+      channelId: first,
+      assets: repository,
+      assetService: assets,
+      bytes: audioData,
+    })
+    const image = { type: 'image' as const, assetId }
+    await driver.whenIdle(await receive(first, [image, image, { type: 'audio', assetId: audio.assetId }]))
+    expect(seen[0]?.filter((b) => b.type === 'audio')).toHaveLength(1)
+    expect(seen[0]?.filter((b) => b.type === 'image')).toEqual([
+      { type: 'image', data: data.toString('base64'), mimeType: 'image/png' },
+    ])
+    repository.saveChannelContextPolicy(
+      first,
+      { backlogImages: 0, backlogTextChars: 1000, idleReviewMinutes: 0 },
+      Date.now(),
+    )
+    await driver.whenIdle(await receive(first, [image]))
+    expect(seen[1]).toHaveLength(1)
+    expect(seen[1]?.[0]).toHaveProperty('text', expect.stringContaining(assetId))
+    expect(repository.canAccessAsset(assetId, second)).toBe(false)
+    expect(JSON.stringify(driver.snapshot('lab-' + driver.turns[0]!.episodeId))).not.toContain(data.toString('base64'))
+  })
+})
+
+it('keeps compatible revisions in place and hands only the prior channel transcript to a new persona', async () => {
+  const seen: string[] = []
+  const { remote, endpoints } = fixture(async (endpoint, text) => {
+    seen.push(text)
+    await invoke(endpoint, 'send_channel_message', { text: '确认收到' })
+  })
+  await withTrialFiles(async (directory) => {
+    await withLab(
+      remote,
+      async ({ first, second, receive, driver, core, repository }) => {
+        const current = core.listAgents()[0]!
+        const id = await receive(first, '明天带望远镜')
+        await driver.whenIdle(id)
+        await driver.whenIdle(await receive(second, '无关频道的秘密'))
+        const agentId = current.definition.id
+        const renamed = core.reviseAgent(agentId, current.revision.id, {
+          displayName: '小月',
+          model: current.revision.model,
+          persona: current.revision.persona,
+        })
+        expect(await receive(first, '还有星盘')).toBe(id)
+        await driver.whenIdle(id)
+        expect(driver.sessions.get(id)?.owner.agentRevisionId).toBe(renamed.revision.id)
+        core.reviseAgent(agentId, renamed.revision.id, {
+          displayName: '小月',
+          model: current.revision.model,
+          persona: '你是新记录员。',
+        })
+        const next = await receive(first, '之前要带什么')
+        await driver.whenIdle(next)
+        expect(next).not.toBe(id)
+        expect(endpoints.size).toBe(3)
+        expect(repository.getEpisodeHandoffTo(driver.turns.at(-1)!.episodeId)?.model).toBe('channel-excerpt')
+        for (const phrase of ['明天带望远镜', '还有星盘', '确认收到', '之前要带什么'])
+          expect(seen.at(-1)).toContain(phrase)
+        expect(seen.at(-1)).not.toContain('无关频道的秘密')
+        expect(seen.at(-1)).not.toContain('内部轨迹')
+      },
+      { directory },
+    )
+    await withLab(
+      remote,
+      async ({ driver, first, receive }) => {
+        await driver.whenIdle(await receive(first, '再次提问'))
+        expect(seen.at(-1)).not.toContain('上个会话')
+      },
+      { directory },
+    )
+  })
+})
+
+it('carries an unconsumed manual compaction to the first input after restart, once', async () => {
+  const seen: string[] = []
+  const { remote } = fixture(async (endpoint, text) => {
+    seen.push(text)
+    await invoke(endpoint, 'finish_channel_turn', {})
+  })
+  await withTrialFiles(async (directory) => {
+    await withLab(
+      remote,
+      async ({ first, driver, receive, runtime }) => {
+        await driver.whenIdle(await receive(first, '周末有流星雨'))
+        await runtime.resetEpisode(driver.turns[0]!.episodeId, 'compact')
+      },
+      { directory },
+    )
+    await withLab(
+      remote,
+      async ({ first, driver, receive }) => {
+        await driver.whenIdle(await receive(first, '上次说了什么'))
+        await driver.whenIdle(await receive(first, '之后呢'))
+        expect(seen[1]).toContain('周末有流星雨')
+        expect(seen[2]).not.toContain('周末有流星雨')
+      },
+      { directory },
+    )
+  })
+})
+
+it('repairs a missing reply within one turn and never retries ambiguous delivery', async () => {
+  let attempt = 0
+  const { remote } = fixture(async (endpoint) => {
+    if (++attempt === 1) return
+    await invoke(endpoint, 'send_channel_message', { text: '补充回答' })
+    expect((await invoke(endpoint, 'send_channel_message', { text: '不能重发' })).isError).toBe(true)
+  })
+  await withLab(remote, async ({ adapter, receive, driver, first }) => {
+    adapter.queueReceipt({ status: 'unknown', message: '等待回执' })
+    const id = await receive(first, '问题')
+    await driver.whenIdle(id)
+    expect(attempt).toBe(2)
+    expect(driver.responses.map((r) => r.request)).toEqual(['initial', 'correction'])
+    expect(driver.turns).toHaveLength(1)
+    expect(driver.snapshot(id).turns[0]?.producedReply).toBe(false)
+    expect(adapter.deliveries).toHaveLength(1)
+  })
+})
+
+it('transfers a stopped queue to the successor episode once and keeps the queued text out of the excerpt', async () => {
+  const { remote, started, prompts } = fixture()
+  await withLab(remote, async ({ first, receive, runtime, driver, adapter, repository }) => {
+    await receive(first, '阻塞')
+    await started.promise
+    await receive(first, '尚未回答')
+    await runtime.stopCurrentTurn(first)
+    const next = await runtime.rolloverEpisode(driver.turns[0]!.episodeId)
+    expect(repository.getEpisodeHandoffTo(next.id)?.summary).not.toContain('尚未回答')
+    expect(driver.listPendingAdmissions(next.dshSessionId!)).toHaveLength(1)
+    await driver.whenIdle(await receive(first, '接着说'))
+    expect(prompts.filter((p) => p.includes('尚未回答'))).toHaveLength(1)
+    expect(adapter.deliveries).toHaveLength(2)
+  })
+})
+
+it('applies revision model settings in dependency order and rejects unsupported levels before any inference', async () => {
+  const changes: string[] = []
+  let endpoint: McpServerHttp
+  const configured = (model: string, level: string) => [
+    {
+      id: 'model',
+      name: 'model',
+      type: 'select' as const,
+      currentValue: model,
+      options: [{ group: 'family', name: 'family', options: ['one', 'two'].map((value) => ({ value, name: value })) }],
+    },
+    {
+      id: 'thought_level',
+      name: 'thought_level',
+      type: 'select' as const,
+      currentValue: level,
+      options: (model === 'two' ? ['low', 'high'] : ['low']).map((value) => ({ name: value, value })),
+    },
+  ]
+  const remote = agent()
+    .onRequest('initialize', () => ({
+      protocolVersion: 1,
+      agentCapabilities: {
+        mcpCapabilities: { http: true },
+        sessionCapabilities: { close: {} },
+        _meta: { antigravity: { systemPrompt: { append: true } } },
+      },
+    }))
+    .onRequest('session/new', ({ params }) => {
+      const first = params.mcpServers[0]
+      if (!first || !('type' in first) || first.type !== 'http') throw new Error('Missing MCP')
+      endpoint = first
+      return { sessionId: 'fictional', configOptions: configured('one', 'low') }
+    })
+    .onRequest('session/prompt', async () => {
+      await invoke(endpoint, 'finish_channel_turn', {})
+      return { stopReason: 'end_turn' }
+    })
+    .onRequest('session/set_config_option', ({ params }) => {
+      changes.push(params.configId)
+      return { configOptions: configured('two', params.configId === 'model' ? 'low' : 'high') }
+    })
+    .onRequest('session/close', () => ({}))
+  const selection = { provider: 'antigravity', model: 'two', reasoningEffort: 'high' }
+  await withLab(
+    remote,
+    async ({ receive, first, driver }) => {
+      const id = await receive(first, '测试')
+      expect(driver.sessions.get(id)?.settings.map((o) => o.current)).toEqual(['two', 'high'])
+      await driver.whenIdle(id)
+      expect(driver.turns[0]?.response).toBe('finished')
+    },
+    { selection },
+  )
+  expect(changes).toEqual(['model', 'thought_level'])
+  await withLab(
+    remote,
+    async ({ receive, first, driver }) => {
+      await expect(receive(first, '未提交')).rejects.toThrow('thought_level')
+      expect(driver.responses).toHaveLength(0)
+      expect(driver.sessions.size).toBe(0)
+    },
+    { selection: { ...selection, reasoningEffort: 'unsupported' } },
+  )
+})
+
+it('uses a controlled task clock to fire a scoped reminder once and enforces ownership', async () => {
+  let now = Date.now()
+  let taskId = ''
+  const { remote } = fixture(async (endpoint, text) => {
+    if (text.includes('定时任务到期')) {
+      expect(text).toContain('观测北斗')
+      await invoke(endpoint, 'send_channel_message', { text: '到时间了' })
+      return
+    }
+    if (text.includes('设置提醒')) {
+      const result = await invoke(endpoint, 'schedule_create', { label: '观测北斗', delayMinutes: 1 })
+      taskId = /job_\w+/.exec(JSON.stringify(result.content))?.[0] ?? ''
+      expect(taskId).not.toBe('')
+      expect((await invoke(endpoint, 'schedule_pause', { taskId })).isError).not.toBe(true)
+      expect((await invoke(endpoint, 'schedule_resume', { taskId })).isError).not.toBe(true)
+    } else {
+      expect((await invoke(endpoint, 'schedule_delete', { taskId })).isError).toBe(true)
+      expect(JSON.stringify((await invoke(endpoint, 'schedule_list', {})).content)).not.toContain(taskId)
+    }
+    await invoke(endpoint, 'finish_channel_turn', {})
+  })
+  await withLab(
+    remote,
+    async ({ driver, receive, first, second, schedule, adapter }) => {
+      const id = await receive(first, '设置提醒')
+      await driver.whenIdle(id)
+      await driver.whenIdle(await receive(second, '查别的频道'))
+      expect(schedule!.tasks.list({ channelId: first })[0]?.state).toBe('scheduled')
+      await schedule!.scheduler.tick()
+      expect(adapter.deliveries).toHaveLength(0)
+      now += 61_000
+      await Promise.all([schedule!.scheduler.tick(), schedule!.scheduler.tick()])
+      await driver.whenIdle(id)
+      await schedule!.scheduler.tick()
+      expect(adapter.deliveries).toHaveLength(1)
+      expect(adapter.deliveries[0]?.channelId).toBe(first)
+      expect(schedule!.tasks.list({ channelId: first })[0]?.state).toBe('finished')
+    },
+    { taskClock: () => now },
+  )
+})
+
+it('keeps a burst in order while a single steering request is outstanding', async () => {
+  const { remote, started, unblock, prompts } = fixture()
+  await withLab(
+    remote,
+    async ({ driver, first, receive, adapter }) => {
+      const id = await receive(first, '等补充')
+      await started.promise
+      const burst = Array.from({ length: 10 }, (_, i) => '后续消息' + i)
+      let batches = 0
+      try {
+        await receive(first, '新条件')
+        await Promise.all(burst.map((text) => receive(first, text)))
+        const pending = driver.listPendingAdmissions(id)
+        batches = pending.length
+        expect(pending.flatMap((a) => a.channelEventIds)).toHaveLength(10)
+      } finally {
+        unblock.resolve()
+      }
+      await driver.whenIdle(id)
+      expect(
+        prompts
+          .slice(2)
+          .flatMap((p) => p.split('\n'))
+          .map((p) => p.split('：').at(-1)),
+      ).toEqual(burst)
+      expect(driver.responses.filter((r) => r.request === 'steer')).toHaveLength(1)
+      expect(adapter.deliveries).toHaveLength(1 + batches)
+      expect(driver.listPendingAdmissions(id)).toHaveLength(0)
+    },
+    { steer: () => true },
+  )
+})
+
+it('drains later questions after two missed corrections and preserves the unanswered projection', async () => {
+  const started = checkpoint()
+  const done = checkpoint()
+  const { remote } = fixture(async (endpoint, text) => {
+    if (text.endsWith('首个问题')) {
+      started.resolve()
+      await done.promise
+    } else if (text.endsWith('第二个问题')) {
+      await invoke(endpoint, 'send_channel_message', { text: '第二条已回答' })
+    }
+  })
+  await withLab(remote, async ({ receive, driver, first, adapter }) => {
+    const id = await receive(first, '首个问题')
+    await started.promise
+    try {
+      await receive(first, '第二个问题')
+    } finally {
+      done.resolve()
+    }
+    await driver.whenIdle(id)
+    expect(driver.responses.map((r) => r.request)).toEqual(['initial', 'correction', 'correction', 'initial'])
+    expect(driver.snapshot(id).turns.map((t) => t.responseState)).toEqual(['protocol-failed', 'sent'])
+    expect(adapter.deliveries).toHaveLength(1)
+  })
+})
+
+it('preserves host and extension annotations for a queued admission without rerunning hooks on recovery', async () => {
+  const { remote, prompts, started } = fixture()
+  const decided = new Set<string>()
+  const note = {
+    trigger: 'default' as const,
+    hidden: false,
+    annotation: '晴天',
+    hostAnnotations: [{ label: '转写', text: '集合' }],
+  }
+  await withTrialFiles(async (directory) => {
+    await withLab(
+      remote,
+      async ({ receive, first, runtime }) => {
+        await receive(first, '阻塞')
+        await started.promise
+        await receive(first, '待处理')
+        await runtime.stopCurrentTurn(first)
+      },
+      {
+        directory,
+        inboundHooks: {
+          covers: () => true,
+          decide: ({ event }) => {
+            decided.add(event.id)
+            return Promise.resolve(note)
+          },
+          stored: (id) => (decided.has(id) ? note : undefined),
+        },
+      },
+    )
+    await withLab(
+      remote,
+      async ({ first, driver, receive }) => {
+        await driver.whenIdle(await receive(first, '再次唤醒'))
+        expect(prompts[1]).toContain('待处理')
+        expect(prompts[1]).toContain('[转写] 集合')
+        expect(prompts[1]).toContain('[扩展标注] 晴天')
+        expect(prompts[2]).not.toContain('[扩展标注]')
+      },
+      { directory },
+    )
   })
 })

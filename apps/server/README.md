@@ -106,17 +106,25 @@ Spill 由 Server 自有的 DSH `SpillStore` 实现写入 `dataRoot/dsh/spill/`�
 
 ## Antigravity ACP 会话驱动试验
 
-[试验入口](tests/antigravity/lab.ts)将 [TrialDriver](tests/antigravity/driver.ts) 作为独立的 `AgentSessionDriver` 传给 `ChannelRuntime`。生产入口不加载它。试验只接收合成文字，使用真实的 Core、SQLite、频道收发和 HTTP MCP，最终由 `FakeAdapterConnection` 记录投递。没有真实群聊、系统登录或产品数据目录入口。
+[试验入口](tests/antigravity/lab.ts)将 [TrialDriver](tests/antigravity/driver.ts) 作为独立的 `AgentSessionDriver` 传给 `ChannelRuntime`。使用真实的 Core、SQLite、频道收发和 HTTP MCP。所有输入、成员、附件和频道均为合成样本，投递只到 `FakeAdapterConnection`。生产入口不加载它，不访问产品数据或系统 agy 登录。
 
-- 每个 Episode 对应一个 ACP 会话。人设来自固定的 `AgentRevision`，由 agy 的系统提示词追加能力注入。模型由 agy 选择，Core 中的模型占位值不调用 Provider。试验不运行 DSH 推理循环，不支持版本切换、交接或任意扩展。
-- 每轮最多通过通信工具发一条文字，或静默结束。普通 ACP 文字和思考内容不进频道。[运行时投影](tests/antigravity/projection.ts)复用频道投影函数，仅记录轮次、输入计数、工具状态和投递结果。投递结果以 NXT 回执为准，结果未知时不自动重发。
-- 默认将运行中收到的消息排到下一轮。并发试验在一个频道启用原生追加，仅在尚未答复且没有排队消息时接受一次追加。实测 agy 可能在工具返回前就对原请求发出 `end_turn`。驱动等待原请求和追加请求都结束，再结算这一轮。
+### 会话和频道
 
-在仓库根目录运行离线测试。脚本模拟 ACP 对端，无需 Docker 和账号。
+- 每个 Episode 对应一个 ACP 会话。建会话时从固定的 `AgentRevision` 编译人设和频道指令，含结构化引用。试验把 `model.provider` 设为 `antigravity`，`model.model` 和 `reasoningEffort` 对应 agy 的 `model` 和 `thought_level`。这是试验数据约定，生产模型目录不增加 Provider。试验不启动 DSH 推理循环。
+- [频道输入](tests/antigravity/channel.ts)沿用现有成员关系、历史格式、积压折叠和笔记规则，包含时间、消息编号、引用、成员备注、入站标注及唤醒原因。管理员代发的内容随下一次输入带入。支持图片或音频的 ACP 对端可收到已授权的附件。同次输入按内容去重，图片受频道数量限制，图片和音频合计最多 4 MiB，超出时保留文字引用。
+- [频道工具](tests/antigravity/tools.ts)支持发送、静默结束、翻阅与搜索历史、读取文本附件、更新笔记、撤回和戳一戳。纯文字填 `text`，结构化消息填 `parts`，引用回复可填 `replyTo`。投递前检查成员、引用和附件的频道归属。每轮按顺序最多尝试五条不同消息，部分成功或结果未知时停止继续发送。
+- 默认将运行中收到的消息排到下一轮。并发试验在一个频道启用原生追加，当前轮尚未调用频道工具且没有排队消息时，最多追加一次。实测 agy 可能在观测工具返回前就对原请求发出 `end_turn`，驱动等待两次请求都结束再结算。普通 ACP 文字和思考内容不进频道。[运行时投影](tests/antigravity/projection.ts)显示输入计数、工具状态、NXT 投递回执和对端报告的上下文占用。
+- 兼容版本等会话空闲再切换。版本不兼容或手动压缩时，新会话在首次输入中收到上个 Episode 的频道摘录，最多取最近 30 条、合计 6000 字符，不额外请求模型。仍在排队的输入单独移交。清空会话不带入摘录，频道笔记和历史仍独立保留。
+
+### 离线验证
+
+在仓库根目录运行。脚本模拟 ACP 对端，无需 Docker 和账号。离线用例用受控时钟接入[定时任务](tests/antigravity/schedule.ts)，覆盖任务创建、暂停、恢复、频道隔离及到期唤醒。真实 CLI 试验不启动定时任务。
 
 ```bash
 pnpm exec vitest run apps/server/tests/antigravity
 ```
+
+### 独立账号和模型选择
 
 真实 CLI 试验需要能通过 `host.docker.internal` 访问本机回环端口的 Docker 环境。先构建工作区依赖。准备脚本核对 Google 下载清单和 SHA-512，清单版本变化时停下，重新核对版本后再更新脚本和容器配置。
 
@@ -125,22 +133,29 @@ bash apps/server/tests/antigravity/prepare.sh
 pnpm --filter @nekro-nxt/server acp:trial probe
 pnpm --filter @nekro-nxt/server acp:trial login
 pnpm --filter @nekro-nxt/server acp:trial check
+pnpm --filter @nekro-nxt/server acp:trial options
 ```
 
 - `probe` 使用断网容器和空白 HOME。预期握手成功，建会话返回 `-32000`。
 - `login` 在终端运行 `agy acp --login`。只在该终端粘贴授权码。试验账号、CLI 日志和会话由 Docker 卷 `nxt-agy-lab-profile` 保留，和系统 agy、NXT 的数据与备份分开。
 - `check` 在独立卷里用 `agy usage` 检查账号，不发送模型请求。Google 要求验证账号时，只在交互终端显示验证链接。能登录、查询额度或创建会话都不能证明推理可用。
+- `options` 创建并关闭一个空会话，打印模型、思考强度和当前值，不提交推理请求。可加 `--model <模型编号>` 和 `--thought-level <强度>`，先切换模型，再根据对端返回的新列表检查思考强度。[配置检查](tests/antigravity/model.ts)遇到不支持的值或回读不一致时停止。省略模型时沿用 agy 的选择。
 
-以下两项按需单独运行，都会消耗试验账号额度。遇到明确的登录、账号资格、地区或许可错误会在推理前停止。额度查询超时或结果不明时仍会尝试推理。ACP 请求数不代表计费次数。
+### 真实模型试验
+
+以下三项按需单独运行，都会消耗试验账号额度。遇到明确的登录、账号资格、地区或许可错误会在推理前停止。额度查询超时或结果不明时仍会尝试推理。ACP 请求数不代表计费次数。
 
 ```bash
 pnpm --filter @nekro-nxt/server acp:trial live
+pnpm --filter @nekro-nxt/server acp:trial group
 pnpm --filter @nekro-nxt/server acp:trial scenario
 ```
 
 - `live` 在内存 SQLite 上向同一会话提交两次输入。每轮都要正确回复随机口令，且只有一条测试投递和对应的出站历史。结果包含每轮耗时 `elapsedMs` 和按调用 ID 去重的工具失败数 `failedTools`。
+- `group` 提交一次输入，随机口令只保存在文本附件里。验收检查实际投递是否引用了原消息、提及正确成员并写出附件里的口令。
+- `live` 和 `group` 接受与 `options` 相同的模型参数。默认关闭额外纠正请求。加 `--correct` 后，在应答轮次正常结束却缺少通信回执时，最多追加两次纠正请求。投递状态未知时不重试。
 - [`scenario`](tests/antigravity/scenario.ts) 完整运行提交五次 `session/prompt`。两个虚构频道同时等待观测工具。一个追加更正后只发一条，另一个停止且保留排队消息。随后重建 agy 容器和同一测试进程中的 NXT 运行时，通过 `session/resume` 恢复两条会话并轮换 MCP 凭据。收到新问题后，第二个频道按顺序处理积压消息和追问。两轮都要发回本频道的新代号。
 
-并发试验把 Core 数据和[驱动收件箱](tests/antigravity/journal.ts)分开写入临时 SQLite 文件，试验退出时清理。恢复时只从频道事实重建排队输入，已提交但结果不明的输入标记为 `uncertain`，不自动重放。远端会话丢失时恢复失败。离线测试另用数据库快照模拟出站已提交、ACP 尚未返回的中断窗口。
+并发试验把 Core 数据和[驱动收件箱](tests/antigravity/journal.ts)分开写入临时 SQLite 文件，试验退出时清理。恢复时从频道事实和已保存的标注、唤醒原因及回应义务重建排队输入，已提交但结果不明的输入标记为 `uncertain`，不自动重放。远端会话丢失时恢复失败。离线测试另用数据库快照模拟出站已提交、ACP 尚未返回的中断窗口。
 
-容器只读挂载临时权限文件，按 [agy 权限规则](https://antigravity.google/docs/permissions/?tab=cli) 放行两个通信工具。`scenario` 额外放行只返回虚构编号的 `read_observation`。权限文件拒绝命令、文件和网址操作，客户端拒绝额外授权请求。容器仍可联网，试验没有验证真实频道所需的完整隔离。
+容器只读挂载临时权限文件，按 [agy 权限规则](https://antigravity.google/docs/permissions/?tab=cli) 放行上述八个频道工具。`scenario` 额外放行只返回虚构编号的 `read_observation`。权限文件拒绝命令、文件和网址操作，客户端拒绝额外授权请求。容器仍可联网，试验没有验证真实频道所需的完整隔离。

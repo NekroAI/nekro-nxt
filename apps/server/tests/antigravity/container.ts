@@ -15,7 +15,16 @@ export const trialSettings = {
   agentMode: '',
   toolPermission: 'request-review',
   permissions: {
-    allow: ['mcp(nekro_nxt/send_channel_message)', 'mcp(nekro_nxt/finish_channel_turn)'],
+    allow: [
+      'send_channel_message',
+      'finish_channel_turn',
+      'conversation_history_read',
+      'conversation_history_search',
+      'asset_read_text',
+      'retract_channel_message',
+      'nudge_channel_member',
+      'notes_update',
+    ].map((name) => 'mcp(nekro_nxt/' + name + ')'),
     deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)'],
   },
 }

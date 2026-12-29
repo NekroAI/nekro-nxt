@@ -1,7 +1,11 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import type { AgentSessionDriver } from '@nekro-nxt/channel-runtime'
 import type { ChannelDeliveryState, ChannelResponseState } from '../../src/channel-reply-guard.js'
-import { projectChannelRuntime, type RuntimeProjectionEvent } from '../../src/channel-runtime-projection.js'
+import {
+  projectSessionOccupancy,
+  projectChannelRuntime,
+  type RuntimeProjectionEvent,
+} from '../../src/channel-runtime-projection.js'
 
 type Opening = Parameters<AgentSessionDriver['createSession']>[0]
 type Admission = Parameters<AgentSessionDriver['admit']>[0]
@@ -10,6 +14,7 @@ type Admission = Parameters<AgentSessionDriver['admit']>[0]
 export class TrialProjection {
   private readonly events: RuntimeProjectionEvent[] = []
   private turn = 0
+  private occupancy: ReturnType<typeof projectSessionOccupancy>
   private readonly calls = new Map<string, { id: string; done: boolean }>()
   constructor(private readonly owner: Opening) {}
   begin(input: Admission) {
@@ -37,29 +42,39 @@ export class TrialProjection {
     )
   }
   // The outer ACP call_mcp_tool can succeed even when a platform rejects delivery.
-  startCommunication(send: boolean) {
+  startTool(id: string, name: string) {
     this.events.push({
       type: 'tool/call',
       turn: this.turn,
       step: 1,
-      callId: 'nxt-' + this.turn,
-      name: send ? 'send_channel_message' : 'finish_channel_turn',
+      callId: id,
+      name,
       arguments: '{}',
       at: Date.now(),
     })
   }
-  finishCommunication(deliveryState?: ChannelDeliveryState) {
+  finishTool(id: string, failed: boolean, deliveryState?: ChannelDeliveryState) {
     this.events.push({
       type: 'tool/result',
       turn: this.turn,
       step: 1,
-      callId: 'nxt-' + this.turn,
+      callId: id,
       at: Date.now(),
-      failed: deliveryState === 'failed',
+      failed: failed || deliveryState === 'failed',
       ...(deliveryState ? { deliveryState } : {}),
     })
   }
   observe(update: SessionUpdate) {
+    if (
+      update.sessionUpdate === 'usage_update' &&
+      Number.isSafeInteger(update.used) &&
+      update.used >= 0 &&
+      Number.isSafeInteger(update.size) &&
+      update.size > 0
+    ) {
+      this.occupancy = projectSessionOccupancy({ projectedTokens: update.used, contextWindow: update.size })
+      return
+    }
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return
     let call = this.calls.get(update.toolCallId)
     if (!call) {
@@ -112,6 +127,7 @@ export class TrialProjection {
       episodeId,
       channelId,
       events: this.events,
+      ...(this.occupancy ? { occupancy: this.occupancy } : {}),
       sessionStatus: running ? 'running' : 'idle',
       pendingInjectCount: pending,
     })

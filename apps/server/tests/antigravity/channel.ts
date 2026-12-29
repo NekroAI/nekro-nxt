@@ -1,0 +1,185 @@
+import { readFile } from 'node:fs/promises'
+import type { ContentBlock, PromptCapabilities } from '@agentclientprotocol/sdk'
+import type { AgentSessionDriver } from '@nekro-nxt/channel-runtime'
+import {
+  DEFAULT_CHANNEL_CONTEXT_POLICY,
+  promptDocumentPlainText,
+  type ChannelId,
+  type ChannelEventId,
+  type ChannelMemberId,
+  type MessagePart,
+  type LogicalMessageId,
+} from '@nekro-nxt/contracts'
+import type { AssetService, ChannelEventRecord } from '@nekro-nxt/core'
+import type { SqliteCoreRepository } from '@nekro-nxt/storage-sqlite'
+import { selectBacklog, foldedBacklogNotice } from '../../src/backlog-budget.js'
+import { ChannelPrompts } from '../../src/channel-prompts.js'
+import { compilePersonaDocument, PERSONA_REFERENCE_PROTOCOL, assertChannelAssetAccess } from '../../src/index.js'
+import { memberNoteAttachments } from '../../src/member-notes.js'
+import { formatContextTime } from '../../src/scheduled-tasks.js'
+import {
+  historyEntryLine,
+  historyPartsText,
+  memberLabel,
+  memberSummary,
+  type ChannelMemberRelations,
+} from '../../src/session-image-context.js'
+
+type Admission = Parameters<AgentSessionDriver['admit']>[0]
+type Opening = Parameters<AgentSessionDriver['createSession']>[0]
+type Handoff = Parameters<AgentSessionDriver['createHandoffSummary']>[0]
+
+export class TrialChannel {
+  readonly prompts: ChannelPrompts
+  constructor(
+    readonly repository: SqliteCoreRepository,
+    readonly members: ChannelMemberRelations,
+    readonly assets: AssetService,
+    private readonly capabilities: PromptCapabilities,
+  ) {
+    this.prompts = new ChannelPrompts(repository)
+  }
+
+  system(input: Opening) {
+    const revision = this.repository.getAgentRevision(input.agentRevisionId)
+    const channel = this.repository.getChannel(input.channelId)
+    if (!revision || revision.agentId !== input.agentId || !channel) throw new Error('找不到试验频道或智能体版本。')
+    const common = {
+      repository: this.repository,
+      agentId: input.agentId,
+      channel: { ...channel, channelId: input.channelId, episodeId: input.episodeId },
+    }
+    const sections = [
+      compilePersonaDocument({ ...common, document: revision.personaDocument, plainText: revision.persona }),
+    ]
+    const instructions = this.prompts.current(input.channelId, 'instructions')
+    if (instructions)
+      sections.push(
+        compilePersonaDocument({
+          ...common,
+          root: 'nxt-channel-prompt',
+          document: instructions.document,
+          plainText: promptDocumentPlainText(instructions.document),
+        }),
+      )
+    return [sections.some((s) => s.usesReferences) ? PERSONA_REFERENCE_PROTOCOL : '', ...sections.map((s) => s.text)]
+      .filter(Boolean)
+      .join('\n')
+  }
+
+  requireMember(channel: ChannelId, member: ChannelMemberId) {
+    if (this.repository.getChannelMember(member)?.channelId !== channel) throw new Error('成员不在当前频道。')
+  }
+
+  private entry(channel: ChannelId, id: LogicalMessageId) {
+    const entry = this.repository.getChannelHistoryEntryByLogicalMessageId(channel, id)
+    if (!entry) throw new Error('当前频道找不到引用消息。')
+    return entry
+  }
+
+  checkOutbound(channel: ChannelId, parts: readonly MessagePart[], replyTo?: LogicalMessageId) {
+    assertChannelAssetAccess(parts, channel, this.repository)
+    if (replyTo) this.entry(channel, replyTo)
+    for (const part of parts) {
+      if (part.type === 'mention') this.requireMember(channel, part.memberId)
+      if (part.type === 'quote') this.entry(channel, part.messageId)
+    }
+  }
+
+  describe(parts: readonly MessagePart[]) {
+    return historyPartsText(this.repository, parts, this.members)
+  }
+
+  private label(id: ChannelMemberId) {
+    return memberLabel(memberSummary(this.repository, id, this.members))
+  }
+
+  private line(event: ChannelEventRecord, previous?: number) {
+    const sender = event.senderMemberId ? ' ' + this.label(event.senderMemberId) : ''
+    const mention = event.facts?.['mentionedBot'] === true ? '（提到了你）' : ''
+    const job = event.kind === 'control' && event.facts?.['extensionJob'] ? '〔定时任务到期〕' : ''
+    const header = '[' + formatContextTime(event.receivedAt, previous) + ' · ' + event.logicalMessageId + ']'
+    return header + job + sender + mention + '：' + this.describe(event.parts)
+  }
+
+  // Carry only admitted channel messages across a rollover, never private ACP output or tool arguments.
+  handoff(input: Handoff, queued: ReadonlySet<ChannelEventId>) {
+    const { episode } = input
+    const events = [...this.repository.listEpisodeHistory(episode.id, { limit: 30 })].reverse()
+    const excerpts = events
+      .filter(
+        (e) =>
+          e.channelId === episode.channelId &&
+          (e.source === 'channel-event' ? !queued.has(e.sourceId) : e.state === 'sent'),
+      )
+      .map((e) => historyEntryLine(this.repository, e, this.members).slice(0, 500))
+    const summary = [input.previousHandoff?.summary, ...excerpts].filter(Boolean).join('\n').slice(-6000)
+    return { summary: summary || '没有可交接的频道发言。', provider: 'nekro-nxt', model: 'channel-excerpt' }
+  }
+
+  async input(admission: Admission, notes: readonly string[]): Promise<ContentBlock[]> {
+    const channel = admission.events[0]!.channelId
+    const policy = this.repository.getChannelContextPolicy(channel) ?? DEFAULT_CHANNEL_CONTEXT_POLICY
+    const { shown, folded, pictures } = selectBacklog(admission.events, policy)
+    const lines = [...notes]
+    const memory = this.prompts.current(channel, 'notes')
+    if (memory) lines.push('〔频道笔记〕' + promptDocumentPlainText(memory.document))
+    if (folded.length)
+      lines.push(
+        foldedBacklogNotice(folded, {
+          formatTime: formatContextTime,
+          senderName: (e) =>
+            e.senderMemberId ? this.repository.getChannelMember(e.senderMemberId)?.displayName : undefined,
+        }),
+      )
+    const memberNotes = memberNoteAttachments({
+      events: shown,
+      direct: this.repository.getChannel(channel)?.kind === 'direct',
+      isSelf: (id) => this.members.describe(id).kind === 'self',
+      repliesToAgent: (id) =>
+        this.repository.getChannelHistoryEntryByLogicalMessageId(channel, id)?.source === 'outbound-intent',
+      notes: (ids) => this.prompts.memberNotes(channel, ids),
+      visible: () => new Set(),
+      label: (id) => this.label(id),
+    })
+    const media: ContentBlock[] = []
+    const seen = new Set<string>()
+    let budget = 4 * 1024 * 1024
+    for (const [index, event] of shown.entries()) {
+      const references = new Set(event.parts.flatMap((p) => (p.type === 'quote' ? [p.messageId] : [])))
+      if (event.targetLogicalMessageId) references.add(event.targetLogicalMessageId)
+      for (const id of references) {
+        const quoted = this.repository.getChannelHistoryEntryByLogicalMessageId(channel, id)
+        if (quoted) lines.push('〔引用〕' + historyEntryLine(this.repository, quoted, this.members))
+      }
+      lines.push(this.line(event, shown[index - 1]?.receivedAt))
+      const note = memberNotes.get(event.id)
+      if (note) lines.push(note)
+      for (const a of admission.annotations?.get(event.id) ?? []) lines.push('[' + a.label + '] ' + a.text)
+      for (const part of event.parts) {
+        if (part.type !== 'image' && part.type !== 'audio') continue
+        if (part.type === 'image' && (!this.capabilities.image || !pictures.has(part.assetId))) continue
+        if (part.type === 'audio' && !this.capabilities.audio) continue
+        if (!this.repository.canAccessAsset(part.assetId, channel)) continue
+        const record = this.repository.getAssetById(part.assetId)
+        if (
+          !record ||
+          seen.has(record.contentDigest) ||
+          record.byteSize > budget ||
+          !record.mediaType.startsWith(part.type + '/')
+        )
+          continue
+        const bytes = await readFile(this.assets.blobPath(record))
+        if (bytes.length !== record.byteSize) throw new Error('附件大小不一致。')
+        seen.add(record.contentDigest)
+        budget -= bytes.length
+        media.push(
+          { type: 'text', text: '〔附件 ' + part.assetId + '〕' },
+          { type: part.type, mimeType: record.mediaType, data: bytes.toString('base64') },
+        )
+      }
+    }
+    if (admission.wakeNote) lines.push('〔' + admission.wakeNote + '〕')
+    return [{ type: 'text', text: lines.join('\n') }, ...media]
+  }
+}
