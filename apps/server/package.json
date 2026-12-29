@@ -15,6 +15,7 @@
     }
   },
   "scripts": {
+    "acp:trial": "tsx tests/antigravity/run.ts",
     "build": "tsdown",
     "dev": "tsx watch --clear-screen=false --exclude '../../data/**' --include '../../package.json' --include '../../packages/*/dist/*.mjs' src/main.ts",
     "start": "node dist/main.mjs",
@@ -136,6 +137,7 @@
     "zod": "4.4.3"
   },
   "devDependencies": {
+    "@agentclientprotocol/sdk": "2.0.0",
     "@deepseek-ai/dsh-anonymous-user-id": "0.2.1-alpha.2",
     "@deepseek-ai/dsh-client-modules": "0.2.1-alpha.2",
     "@deepseek-ai/dsh-skill-filesystem": "0.2.1-alpha.2",

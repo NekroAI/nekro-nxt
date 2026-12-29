@@ -1,0 +1,119 @@
+import type { SessionUpdate } from '@agentclientprotocol/sdk'
+import type { AgentSessionDriver } from '@nekro-nxt/channel-runtime'
+import type { ChannelDeliveryState, ChannelResponseState } from '../../src/channel-reply-guard.js'
+import { projectChannelRuntime, type RuntimeProjectionEvent } from '../../src/channel-runtime-projection.js'
+
+type Opening = Parameters<AgentSessionDriver['createSession']>[0]
+type Admission = Parameters<AgentSessionDriver['admit']>[0]
+
+/** One display group per prompt. Only the NXT receipt establishes a delivery. No raw ACP text or inputs. */
+export class TrialProjection {
+  private readonly events: RuntimeProjectionEvent[] = []
+  private turn = 0
+  private readonly calls = new Map<string, { id: string; done: boolean }>()
+  constructor(private readonly owner: Opening) {}
+  begin(input: Admission) {
+    const turn = ++this.turn
+    this.calls.clear()
+    this.events.push({ type: 'turn/start', turn, at: Date.now() })
+    this.append(input)
+  }
+  append(input: Admission, required = input.replyRequired) {
+    const turn = this.turn
+    this.events.push(
+      {
+        type: 'turn/input',
+        turn,
+        source: 'nekro-nxt-channel',
+        messageId: 'lab-' + input.admissionId,
+        eventCount: input.events.length,
+      },
+      {
+        type: 'channel/response-state',
+        turn,
+        responseState: required ? 'pending' : 'not-required',
+        producedReply: false,
+      },
+    )
+  }
+  // The outer ACP call_mcp_tool can succeed even when a platform rejects delivery.
+  startCommunication(send: boolean) {
+    this.events.push({
+      type: 'tool/call',
+      turn: this.turn,
+      step: 1,
+      callId: 'nxt-' + this.turn,
+      name: send ? 'send_channel_message' : 'finish_channel_turn',
+      arguments: '{}',
+      at: Date.now(),
+    })
+  }
+  finishCommunication(deliveryState?: ChannelDeliveryState) {
+    this.events.push({
+      type: 'tool/result',
+      turn: this.turn,
+      step: 1,
+      callId: 'nxt-' + this.turn,
+      at: Date.now(),
+      failed: deliveryState === 'failed',
+      ...(deliveryState ? { deliveryState } : {}),
+    })
+  }
+  observe(update: SessionUpdate) {
+    if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return
+    let call = this.calls.get(update.toolCallId)
+    if (!call) {
+      call = { id: `acp-${this.turn}-${this.calls.size + 1}`, done: false }
+      this.calls.set(update.toolCallId, call)
+      const name = update.name === 'read_file' || update.name === 'call_mcp_tool' ? update.name : 'acp_tool'
+      this.events.push({
+        type: 'tool/call',
+        turn: this.turn,
+        step: 1,
+        callId: call.id,
+        name,
+        arguments: '{}',
+        at: Date.now(),
+      })
+    }
+    if (!call.done && (update.status === 'completed' || update.status === 'failed')) {
+      call.done = true
+      this.events.push({
+        type: 'tool/result',
+        turn: this.turn,
+        step: 1,
+        callId: call.id,
+        failed: update.status === 'failed',
+        at: Date.now(),
+      })
+    }
+  }
+  end(reasonKind: 'completed' | 'interrupted' | 'error', responseState: ChannelResponseState, producedReply: boolean) {
+    for (const call of this.calls.values()) {
+      if (!call.done)
+        this.events.push({
+          type: 'tool/result',
+          turn: this.turn,
+          step: 1,
+          callId: call.id,
+          failed: true,
+          at: Date.now(),
+        })
+    }
+    this.events.push(
+      { type: 'turn/end', turn: this.turn, reasonKind, at: Date.now() },
+      { type: 'channel/response-state', turn: this.turn, responseState, producedReply },
+    )
+  }
+  snapshot(running: boolean, pending: number) {
+    const { agentId, episodeId, channelId } = this.owner
+    return projectChannelRuntime({
+      agentId,
+      episodeId,
+      channelId,
+      events: this.events,
+      sessionStatus: running ? 'running' : 'idle',
+      pendingInjectCount: pending,
+    })
+  }
+}

@@ -103,3 +103,44 @@ SQLite 的 `-wal`、`-shm` 是运行期伴生文件，不是独立数据分区�
 Spill 由 Server 自有的 DSH `SpillStore` 实现写入 `dataRoot/dsh/spill/`，单 artifact 8 MiB、单 Session 64 MiB、Host 总量 2 GiB；每次写入串行核算，重启后重新扫描现有文件。该目录是持久备份数据，不是 Asset 或 Adapter 路径身份。关闭文件工具后已有 locator 仍有效，但智能体不能自行回读，界面与模型提示会要求先重新授权文件工具。
 
 本地开发统一运行根命令 `pnpm dev`：Web 固定监听 `http://127.0.0.1:4961` 并代理 `127.0.0.1:4960` 的 Server；端口被占用时直接失败，不静默落到另一个地址。默认数据根固定为仓库根的 `data/`，不会随 pnpm 的 package cwd 在 `apps/server/data/` 生成平行数据。workspace 库用 `tsdown --watch --no-clean` 重建，避免并行启动时暂时删除 Server 需要的包入口；Server 用 `tsx watch` 监听自身源码和各库的 `dist/*.mjs`，依赖实现变化后会优雅重启。仓库 `data/` 整体排除在 watch 外：Extension 构建缓存虽然会被 Server 动态导入，但安装、更新或删除这些运行文件不得触发 Server 源码重启。不要分别启动一个长期不重载的 Server 进程，否则可能出现前端/路由已更新而进程内 Core 类仍是旧版本的“半新半旧”状态。`pnpm install` 或 DSH 版本族升级后必须完整重启 Web 与 Server；Vite 对 `?raw` Client bundle 的解析路径会跨普通 HMR 保留，长期进程可能继续从 pnpm store 的旧物理目录加载已不在 lockfile 中的 DSH bundle。改完会触发重载的代码后，必须确认 Web 与 Server 快照仍可访问，不能只看 watch 进程还在；规则见 `docs/06-开发与测试规范.md` §6.1。
+
+## Antigravity ACP 会话驱动试验
+
+[试验入口](tests/antigravity/lab.ts)将 [TrialDriver](tests/antigravity/driver.ts) 作为独立的 `AgentSessionDriver` 传给 `ChannelRuntime`。生产入口不加载它。试验只接收合成文字，使用真实的 Core、SQLite、频道收发和 HTTP MCP，最终由 `FakeAdapterConnection` 记录投递。没有真实群聊、系统登录或产品数据目录入口。
+
+- 每个 Episode 对应一个 ACP 会话。人设来自固定的 `AgentRevision`，由 agy 的系统提示词追加能力注入。模型由 agy 选择，Core 中的模型占位值不调用 Provider。试验不运行 DSH 推理循环，不支持版本切换、交接或任意扩展。
+- 每轮最多通过通信工具发一条文字，或静默结束。普通 ACP 文字和思考内容不进频道。[运行时投影](tests/antigravity/projection.ts)复用频道投影函数，仅记录轮次、输入计数、工具状态和投递结果。投递结果以 NXT 回执为准，结果未知时不自动重发。
+- 默认将运行中收到的消息排到下一轮。并发试验在一个频道启用原生追加，仅在尚未答复且没有排队消息时接受一次追加。实测 agy 可能在工具返回前就对原请求发出 `end_turn`。驱动等待原请求和追加请求都结束，再结算这一轮。
+
+在仓库根目录运行离线测试。脚本模拟 ACP 对端，无需 Docker 和账号。
+
+```bash
+pnpm exec vitest run apps/server/tests/antigravity
+```
+
+真实 CLI 试验需要能通过 `host.docker.internal` 访问本机回环端口的 Docker 环境。先构建工作区依赖。准备脚本核对 Google 下载清单和 SHA-512，清单版本变化时停下，重新核对版本后再更新脚本和容器配置。
+
+```bash
+bash apps/server/tests/antigravity/prepare.sh
+pnpm --filter @nekro-nxt/server acp:trial probe
+pnpm --filter @nekro-nxt/server acp:trial login
+pnpm --filter @nekro-nxt/server acp:trial check
+```
+
+- `probe` 使用断网容器和空白 HOME。预期握手成功，建会话返回 `-32000`。
+- `login` 在终端运行 `agy acp --login`。只在该终端粘贴授权码。试验账号、CLI 日志和会话由 Docker 卷 `nxt-agy-lab-profile` 保留，和系统 agy、NXT 的数据与备份分开。
+- `check` 在独立卷里用 `agy usage` 检查账号，不发送模型请求。Google 要求验证账号时，只在交互终端显示验证链接。能登录、查询额度或创建会话都不能证明推理可用。
+
+以下两项按需单独运行，都会消耗试验账号额度。遇到明确的登录、账号资格、地区或许可错误会在推理前停止。额度查询超时或结果不明时仍会尝试推理。ACP 请求数不代表计费次数。
+
+```bash
+pnpm --filter @nekro-nxt/server acp:trial live
+pnpm --filter @nekro-nxt/server acp:trial scenario
+```
+
+- `live` 在内存 SQLite 上向同一会话提交两次输入。每轮都要正确回复随机口令，且只有一条测试投递和对应的出站历史。结果包含每轮耗时 `elapsedMs` 和按调用 ID 去重的工具失败数 `failedTools`。
+- [`scenario`](tests/antigravity/scenario.ts) 完整运行提交五次 `session/prompt`。两个虚构频道同时等待观测工具。一个追加更正后只发一条，另一个停止且保留排队消息。随后重建 agy 容器和同一测试进程中的 NXT 运行时，通过 `session/resume` 恢复两条会话并轮换 MCP 凭据。收到新问题后，第二个频道按顺序处理积压消息和追问。两轮都要发回本频道的新代号。
+
+并发试验把 Core 数据和[驱动收件箱](tests/antigravity/journal.ts)分开写入临时 SQLite 文件，试验退出时清理。恢复时只从频道事实重建排队输入，已提交但结果不明的输入标记为 `uncertain`，不自动重放。远端会话丢失时恢复失败。离线测试另用数据库快照模拟出站已提交、ACP 尚未返回的中断窗口。
+
+容器只读挂载临时权限文件，按 [agy 权限规则](https://antigravity.google/docs/permissions/?tab=cli) 放行两个通信工具。`scenario` 额外放行只返回虚构编号的 `read_observation`。权限文件拒绝命令、文件和网址操作，客户端拒绝额外授权请求。容器仍可联网，试验没有验证真实频道所需的完整隔离。
