@@ -296,7 +296,7 @@ type InstallRequest = ReturnType<typeof HostApiContracts.installCommunityPersona
 
 /** 安装需要的本机能力；路由里接到运行时，测试里用虚构实现。 */
 export interface PersonaInstallTarget {
-  defaultCapabilities(): Promise<NonNullable<AgentRevisionContent['capabilities']>>
+  defaultCapabilities(provider: string): Promise<NonNullable<AgentRevisionContent['capabilities']>>
   createAgent(content: AgentRevisionContent): Promise<{ readonly agentId: AgentId; readonly channelId: ChannelId }>
   currentRevision(agentId: AgentId): (AgentRevisionContent & { readonly id: AgentRevisionId }) | undefined
   reviseAgent(
@@ -336,7 +336,7 @@ export const installCommunityPersona = async (
         model: input.model.model,
         ...(input.model.reasoningEffort === undefined ? {} : { reasoningEffort: input.model.reasoningEffort }),
       },
-      capabilities: await target.defaultCapabilities(),
+      capabilities: await target.defaultCapabilities(input.model.provider),
     })
     agentId = created.agentId
     channelId = created.channelId

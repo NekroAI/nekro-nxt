@@ -2,7 +2,13 @@ import { CommunityPersonaIdSchema, HostApiContracts, type AgentId } from '@nekro
 import type { ServerResponse } from 'node:http'
 import { CommunityError } from './community.js'
 import { CommunityPersonaService, installCommunityPersona, type PersonaInstallTarget } from './community-personas.js'
-import { readJsonBody, writeContractJson, writeError, type HostRouteContext } from './host-route-support.js'
+import {
+  defaultAgentCapabilities,
+  readJsonBody,
+  writeContractJson,
+  writeError,
+  type HostRouteContext,
+} from './host-route-support.js'
 
 const failure = (res: ServerResponse, error: unknown, fallbackCode: string): void => {
   if (error instanceof CommunityError) {
@@ -19,16 +25,7 @@ const failure = (res: ServerResponse, error: unknown, fallbackCode: string): voi
 export function registerCommunityPersonaRoutes({ runtime, registerRoute, projections }: HostRouteContext): void {
   const personas = new CommunityPersonaService(runtime.community, runtime.repository)
   const installTarget: PersonaInstallTarget = {
-    defaultCapabilities: async () => ({
-      subagents: true,
-      fileTools: false,
-      webSearch: (await runtime.host.getWebSearchCapabilityStatus()).available,
-      dynamicCreation: false,
-      developmentShell: false,
-      unrestrictedFileAccess: false,
-      scheduledTasks: true,
-      codeRun: false,
-    }),
+    defaultCapabilities: (provider) => defaultAgentCapabilities(runtime, provider),
     createAgent: async (content) => {
       const entity = await runtime.createAgentWithInternalChannel(content)
       return { agentId: entity.agentId, channelId: entity.channelId }

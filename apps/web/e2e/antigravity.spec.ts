@@ -19,9 +19,13 @@ for (const width of [375, 1440]) {
       page.on('pageerror', (e) => errors.push(e.message))
       if (width === 1440) await page.addInitScript(() => localStorage.setItem('nekro-nxt.theme', 'dark'))
       await page.setViewportSize({ width, height: 920 })
-      await installSnapshotHealthRoutes(page, productSnapshot)
-      await installWorkspaceRoutes(page, () => productSnapshot)
-      await page.route('**/api/snapshot', (route) => route.fulfill({ json: productSnapshot }))
+      const snapshot = structuredClone(productSnapshot)
+      // A configured DSH provider should not opt a new Antigravity agent into search.
+      if (width === 1440)
+        Object.assign(snapshot.capabilityAvailability.webSearch, { available: true, credentialConfigured: true })
+      await installSnapshotHealthRoutes(page, snapshot)
+      await installWorkspaceRoutes(page, () => snapshot)
+      await page.route('**/api/snapshot', (route) => route.fulfill({ json: snapshot }))
       let failed = true
       let retried = false
       await page.route('**/api/antigravity/options', (route) => {
@@ -81,21 +85,37 @@ for (const width of [375, 1440]) {
       await expect(page.getByText(/独立账号|连接中/)).toHaveCount(0)
       const permission = page.getByRole('switch', { name: 'NXT 工具授权' })
       await expect(permission).toHaveAttribute('aria-checked', 'false')
+      const search = page.getByRole('switch', { name: '网页搜索', exact: true })
+      await expect(search).toHaveAttribute('aria-checked', 'false')
+      await expect(search).toBeEnabled()
+      await search.click()
+      await expect(page.getByText(/搜索词会发送给 Google/)).toBeVisible()
+      await search.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+      await page.screenshot({ path: '.local/agy-search-' + width + '.png', animations: 'disabled' })
       await permission.click()
       await page.getByRole('dialog').getByRole('button', { name: '允许', exact: true }).click()
       const files = page.getByRole('switch', { name: '工作区文件' })
       await files.click()
       await expect(files).toHaveAttribute('aria-checked', 'true')
+      await expect(search).toHaveAttribute('aria-checked', 'true')
       await permission.scrollIntoViewIfNeeded()
       await page.screenshot({ path: '.local/acp-parity/tools-' + width + '.png', animations: 'disabled' })
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      if (width === 375) await permission.click()
+      await expect(search).toHaveAttribute('aria-checked', 'true')
       await page.getByRole('button', { name: '创建并开始对话' }).click()
       await expect
         .poll(() => sent)
         .toMatchObject({
           model: { provider: ANTIGRAVITY_ENGINE, model: '星图', reasoningEffort: 'low' },
           displayName: '观星社',
-          capabilities: { subagents: false, acpHostTools: true, fileTools: true, developmentShell: false },
+          capabilities: {
+            subagents: false,
+            webSearch: true,
+            acpHostTools: width !== 375,
+            fileTools: width !== 375,
+            developmentShell: false,
+          },
         })
       let revised: unknown
       await page.route('**/api/agents/*/revision', (route) => {

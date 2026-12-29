@@ -30,6 +30,7 @@ import {
   assembleChannelToolCall,
 } from './host-queries.js'
 import {
+  defaultAgentCapabilities,
   assertAuxiliaryImageModel,
   assertReasoningEffort,
   assertCompactionPolicy,
@@ -441,18 +442,7 @@ export function registerWorkspaceRoutes({
         return
       }
       const defaultCapabilities =
-        parsed.capabilities === undefined
-          ? {
-              subagents: true,
-              fileTools: false,
-              webSearch: (await runtime.host.getWebSearchCapabilityStatus()).available,
-              dynamicCreation: false,
-              developmentShell: false,
-              unrestrictedFileAccess: false,
-              scheduledTasks: true,
-              codeRun: false,
-            }
-          : parsed.capabilities
+        parsed.capabilities ?? (await defaultAgentCapabilities(runtime, parsed.model.provider))
       await assertAuxiliaryImageModel(runtime, parsed.imagePolicy)
       if (parsed.model.provider !== ANTIGRAVITY_ENGINE) await assertReasoningEffort(runtime, parsed.model)
       await assertCompactionPolicy(runtime, parsed.compaction)

@@ -32,6 +32,7 @@ export class AcpChildren {
   private readonly starts = new Map<string, string>()
   private readonly seen = new Set<string>()
   private readonly enabled: boolean
+  private readonly webSearch: boolean
   private closed = false
   constructor(
     private readonly owner: Owner,
@@ -40,7 +41,9 @@ export class AcpChildren {
     private readonly journal: AcpJournal,
     private readonly port: AcpPort,
   ) {
-    this.enabled = !!repo.getAgentRevision(owner.agentRevisionId)?.capabilities.subagents
+    const capabilities = repo.getAgentRevision(owner.agentRevisionId)?.capabilities
+    this.enabled = !!capabilities?.subagents
+    this.webSearch = !!capabilities?.webSearch
   }
   private safe(value: string, limit = 4000) {
     return (this.port.secrets?.redact(value) ?? value).trim().slice(0, limit)
@@ -120,6 +123,7 @@ export class AcpChildren {
     const { conversationId: id, hookEventName: kind, toolCall: call } = event
     const args = call?.args
     if (id === this.remote) {
+      if (kind === 'PreToolUse' && call?.name === 'search_web') return this.webSearch
       if (call?.name === 'invoke_subagent') {
         if (!this.enabled) return false
         if (kind === 'PostToolUse') this.register(event)

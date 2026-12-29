@@ -3387,11 +3387,33 @@ function mountDelegationCapabilities(
 
 async function mountWebCapabilities(agentContext: Context, revision: AgentRevisionRecord): Promise<void> {
   if (!revision.capabilities.webSearch) return
-  await agentContext.plugin(ToolWeb, {
-    search: true,
-    fetch: false,
-    searchMaxResults: 5,
-    searchTimeoutMs: 60_000,
+  await agentContext.plugin({
+    inject: ToolWeb.inject,
+    apply(ctx: Context) {
+      // Keep DSH's schema, validation, timeout and provider. Accept the single-query form only
+      // when unambiguous, before the official tool validates its frozen arguments.
+      const tools = ctx.tools
+      const scoped = ctx.extend({
+        tools: {
+          get: tools.get.bind(tools),
+          register(tool) {
+            return tools.register({
+              ...tool,
+              execute(args, exec) {
+                const single =
+                  args &&
+                  typeof args === 'object' &&
+                  'query' in args &&
+                  typeof args.query === 'string' &&
+                  Object.keys(args).length === 1
+                return tool.execute(single ? { queries: [args.query] } : args, exec)
+              },
+            })
+          },
+        } satisfies Pick<ToolRuntime, 'get' | 'register'>,
+      })
+      ToolWeb.applyWebSearchTool(scoped, 5, ToolWeb.WEB_SEARCH_MAX_QUERIES, 60_000, false)
+    },
   })
 }
 
@@ -4427,10 +4449,6 @@ export class DshHostRuntime implements AgentSessionDriver {
       ctx.tools.register(channelContextTool(input.episodeId, input.channelId, this.#history, this.#members))
       ctx.tools.register(productVersionTool(this.#releaseId))
       if (caps.acpHostTools) {
-        if (caps.webSearch) {
-          ctx.provide('web', this.#context.web)
-          await mountWebCapabilities(ctx, revision)
-        }
         if (caps.communityDocs && this.#communityDocs) {
           for (const tool of communityDocsTools(this.#communityDocs)) ctx.tools.register(tool)
         }

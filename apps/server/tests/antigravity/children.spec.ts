@@ -59,13 +59,39 @@ it('joins native ACP calls and hooks without confusing dispatch, reports and act
       }))
       .onRequest('session/close', () => ({}))
     let permitted: boolean | undefined
+    const searches: boolean[] = []
     remote.onRequest('session/prompt', async ({ client, params }) => {
+      if (params.prompt.some((p) => p.type === 'text' && p.text.includes('刚才没有收到频道通信回执')))
+        return { stopReason: 'end_turn' }
       const signal = {
         rootConversationId: params.sessionId,
         conversationId: params.sessionId,
         hookEventName: 'PreToolUse' as const,
         toolCall: call,
       }
+      const search = { id: 'search', name: 'search_web', args: { query: '星图' } }
+      const allowed = !!hook({ ...signal, toolCall: search })
+      searches.push(allowed)
+      await client.notify('session/update', {
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: search.id,
+          title: '搜索',
+          name: search.name,
+          status: 'in_progress',
+          rawInput: { query: '星图', private: 'not-for-display' },
+        },
+      })
+      await client.notify('session/update', {
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: search.id,
+          status: allowed ? 'completed' : 'failed',
+          rawOutput: 'not-for-display',
+        },
+      })
       permitted = hook(signal)
       if (permitted) {
         await client.notify('session/update', {
@@ -116,7 +142,7 @@ it('joins native ACP calls and hooks without confusing dispatch, reports and act
         displayName: '示例观测',
         persona: '',
         model,
-        capabilities: { subagents: true },
+        capabilities: { subagents: true, webSearch: true, acpHostTools: false },
       })
       await runtime.internalChannel.postMessage({
         channelId: entity.channelId,
@@ -126,6 +152,15 @@ it('joins native ACP calls and hooks without confusing dispatch, reports and act
       const key = runtime.repository.getActiveEpisode(entity.channelId, entity.agentId)!.dshSessionId!
       await runtime.sessions.whenIdle(key)
       expect(permitted).toBe(true)
+      expect(searches).toEqual([true])
+      const searchTool = runtime.sessions.snapshot(key)?.turns[0]?.steps[0]?.tools.find((t) => t.name === 'search_web')
+      expect(searchTool?.displayName).toBe('Google 搜索')
+      expect(searchTool?.state).toBe('succeeded')
+      expect(searchTool?.inputPreview).toContain('星图')
+      expect(JSON.stringify(runtime.sessions.projection(key)?.detail(searchTool!.callId))).not.toContain(
+        'not-for-display',
+      )
+      expect(hook({ ...parent, hookEventName: 'PreToolUse', toolCall: { id: 'idle', name: 'search_web' } })).toBe(false)
       const records = runtime.repository.listSubConversations({})
       expect(records).toHaveLength(1)
       const record = records[0]!
@@ -158,6 +193,7 @@ it('joins native ACP calls and hooks without confusing dispatch, reports and act
         toolCall: { id: 'report', name: 'send_message', args: { Recipient: main, Message: '编号正确' } },
       }
       expect(hook({ ...report, toolCall: { id: 'bypass', name: 'call_mcp_tool' } })).toBe(false)
+      expect(hook({ ...report, toolCall: { id: 'child-search', name: 'search_web' } })).toBe(false)
       expect(hook({ ...report, toolCall: { ...report.toolCall, args: { Recipient: 'other' } } })).toBe(false)
       expect(hook(report)).toBe(true)
       hook({ ...report, hookEventName: 'PostToolUse' })
@@ -174,7 +210,7 @@ it('joins native ACP calls and hooks without confusing dispatch, reports and act
         displayName: '不委派',
         persona: '',
         model,
-        capabilities: { subagents: false },
+        capabilities: { subagents: false, webSearch: false, acpHostTools: true },
       })
       await runtime.internalChannel.postMessage({
         channelId: other.channelId,
@@ -185,6 +221,7 @@ it('joins native ACP calls and hooks without confusing dispatch, reports and act
         runtime.repository.getActiveEpisode(other.channelId, other.agentId)!.dshSessionId!,
       )
       expect(permitted).toBe(false)
+      expect(searches).toEqual([true, false])
       expect(runtime.repository.listSubConversations({})).toHaveLength(1)
     } finally {
       api.dispose()

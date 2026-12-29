@@ -153,6 +153,9 @@ class DelegationModel extends LlmAdapter {
 }
 
 class WebSearchModel extends LlmAdapter {
+  constructor(private readonly args: unknown) {
+    super()
+  }
   readonly calls: GenerateOptions[] = []
 
   override providerInfo(provider: string) {
@@ -178,7 +181,7 @@ class WebSearchModel extends LlmAdapter {
     this.calls.push(options)
     const hasToolResult = options.messages.some((message) => message.role === 'tool')
     if (!hasToolResult) {
-      yield* toolCallChunks('web_search', 'web-search-call', { queries: ['NekroNxt test'] })
+      yield* toolCallChunks('web_search', 'web-search-call', this.args)
       return
     }
     yield* textChunks('搜索结果已作为外部资料处理。')
@@ -416,7 +419,7 @@ class DenylistRecoveryModel extends LlmAdapter {
 }
 
 describe('DSH official capability composition', () => {
-  it('caps DeepSeek search cost and results while keeping external text inside the tool result', async () => {
+  const searchWith = async (args: unknown) => {
     const directory = await mkdtemp(path.join(tmpdir(), 'nekro-nxt-dsh-web-search-'))
     temporaryDirectories.push(directory)
     const database = await openMigratedCoreDatabase(path.join(directory, 'core.sqlite'))
@@ -432,7 +435,7 @@ describe('DSH official capability composition', () => {
     })
     const connection = core.createConnection({ adapterKey: 'fixture-alpha', config: {} })
     const channel = core.createChannel({ connectionId: connection.id, platformChannelId: 'search', kind: 'internal' })
-    const model = new WebSearchModel()
+    const model = new WebSearchModel(args)
     const settingsPath = path.join(directory, 'dsh', 'settings.yaml')
     const credentialPath = path.join(directory, 'dsh', 'credentials.yaml')
     await mkdir(path.dirname(settingsPath), { recursive: true })
@@ -524,7 +527,11 @@ describe('DSH official capability composition', () => {
       await host.dispose()
       database.close()
     }
-  })
+  }
+
+  it('caps DeepSeek search cost and results while keeping external text inside the tool result', () =>
+    searchWith({ queries: ['NekroNxt test'] }))
+  it('accepts one query without retrying the DeepSeek request', () => searchWith({ query: 'NekroNxt test' }))
 
   it('reports DeepSeek Web readiness from DSH credentials instead of environment-name inference', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'nekro-nxt-dsh-web-status-'))

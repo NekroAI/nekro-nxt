@@ -65,7 +65,9 @@ function fixture(script?: Script) {
       if (!script)
         expect(params._meta).toEqual({
           antigravity: {
-            systemPrompt: { append: communicationPolicy + '\n此智能体未开启子对话，请自行处理任务。\n' + persona },
+            systemPrompt: {
+              append: communicationPolicy + '\n网页搜索已关闭。\n此智能体未开启子对话，请自行处理任务。\n' + persona,
+            },
           },
         })
       const sessionId = 'test-' + sessionSequence++

@@ -3,6 +3,7 @@ import type { HostApiResponse, DshPluginPackageIdSchema, EpisodeIdSchema, Outbou
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { isAdminConsoleOutbound, type ChannelFact, type ChannelHistoryEntry } from '@nekro-nxt/channel-runtime'
 import {
+  ANTIGRAVITY_ENGINE,
   ChannelEventIdSchema,
   ChannelMemberIdSchema,
   DshNxtHostUiSchema,
@@ -843,3 +844,16 @@ export const settleWithin = async <T>(
     clearTimeout(timer)
   }
 }
+
+// New Google searches require explicit consent, independent of any DeepSeek credentials.
+export const defaultAgentCapabilities = async (runtime: NekroRuntime, provider: string) =>
+  ({
+    subagents: true,
+    fileTools: false,
+    webSearch: provider !== ANTIGRAVITY_ENGINE && (await runtime.host.getWebSearchCapabilityStatus()).available,
+    dynamicCreation: false,
+    developmentShell: false,
+    unrestrictedFileAccess: false,
+    scheduledTasks: true,
+    codeRun: false,
+  }) as const

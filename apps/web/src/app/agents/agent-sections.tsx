@@ -607,6 +607,13 @@ export function CapabilitiesSection({
               onCheckedChange={(checked) => setCapability('scheduledTasks', checked)}
             />
           </PropertyRow>
+          <PropertyRow label="网页搜索" description="搜索公开网页时，搜索词会发送给 Google。">
+            <Switch
+              label="网页搜索"
+              checked={caps.webSearch}
+              onCheckedChange={(value) => setCapability('webSearch', value)}
+            />
+          </PropertyRow>
           <PropertyRow label="NXT 工具授权" description="允许使用已启用的扩展和 MCP 工具。工具结果会发送给 Google。">
             <Switch
               label="NXT 工具授权"
@@ -637,17 +644,6 @@ export function CapabilitiesSection({
                   label="查阅社区文档"
                   checked={caps.communityDocs}
                   onCheckedChange={(value) => setCapability('communityDocs', value)}
-                />
-              </PropertyRow>
-              <PropertyRow
-                label="网页搜索"
-                description={availability.webSearch.unavailableReason ?? '搜索可能产生额外费用。'}
-              >
-                <Switch
-                  label="网页搜索"
-                  checked={caps.webSearch}
-                  disabled={!availability.webSearch.available && !caps.webSearch}
-                  onCheckedChange={(value) => setCapability('webSearch', value)}
                 />
               </PropertyRow>
               <PropertyRow label="工作区文件" description="所有绑定频道共用工作区中的文件。">

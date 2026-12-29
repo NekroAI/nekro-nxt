@@ -49,7 +49,7 @@ function useNewAgentDraft() {
   const models = useProductStore((state) => state.models)
   const webSearch = useProductStore((state) => state.capabilityAvailability.webSearch.available)
   const start = useMemo(() => newAgentDraft(models, webSearch), [models, webSearch])
-  const [draft, setDraft] = useState<AgentDraft>(start)
+  const [draft, setDraft] = useState<AgentDraft & { searchChosen?: boolean }>(start)
   const previous = useRef(start)
   useEffect(() => {
     const before = previous.current
@@ -63,7 +63,15 @@ function useNewAgentDraft() {
       capabilities: current.capabilities === before.capabilities ? start.capabilities : current.capabilities,
     }))
   }, [start, models])
-  const update: DraftUpdate = (change) => setDraft((current) => change(current))
+  // A configured DeepSeek key only supplies the DSH default. Carry explicit choices across engines.
+  const update: DraftUpdate = (change) =>
+    setDraft((current) => {
+      const next = change(current)
+      if (next.capabilities.webSearch !== current.capabilities.webSearch) return { ...next, searchChosen: true }
+      const acp = isAntigravity(next.modelKey)
+      if (current.searchChosen || acp === isAntigravity(current.modelKey)) return next
+      return { ...next, capabilities: { ...next.capabilities, webSearch: !acp && webSearch } }
+    })
   return { draft, update }
 }
 
@@ -107,7 +115,6 @@ export function AgentCreate() {
         capabilities: engine.acp
           ? {
               ...draft.capabilities,
-              webSearch: !!draft.capabilities.acpHostTools && draft.capabilities.webSearch,
               subagents: draft.capabilities.subagents,
               communityDocs: !!draft.capabilities.acpHostTools && draft.capabilities.communityDocs,
               dynamicCreation: false,

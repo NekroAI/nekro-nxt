@@ -189,7 +189,7 @@ export class AcpDriver implements AgentSessionDriver {
           : input.handoff && !this.journal.hasSubmitted(input.episodeId)
             ? ['〔上个会话的频道摘录，仅供参考〕\n' + input.handoff.summary]
             : [],
-        projection: new AcpProjection(input),
+        projection: new AcpProjection(input, (text) => this.port.secrets?.redact(text) ?? text),
         closed: false,
       })
       return id

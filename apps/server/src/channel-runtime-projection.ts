@@ -32,6 +32,7 @@ const TOOL_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   send_channel_message: '发送频道消息',
   finish_channel_turn: '结束本轮处理',
   web_search: '网页搜索',
+  search_web: 'Google 搜索',
   web_fetch: '获取网页',
   invoke_subagent: '委派子对话',
   manage_subagents: '管理子对话',

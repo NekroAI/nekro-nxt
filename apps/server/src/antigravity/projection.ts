@@ -17,7 +17,10 @@ export class AcpProjection {
   private turn = 0
   private occupancy: ReturnType<typeof projectSessionOccupancy>
   private readonly calls = new Map<string, { id: string; done: boolean; wrapper: boolean }>()
-  constructor(private readonly owner: Opening) {}
+  constructor(
+    private readonly owner: Opening,
+    private readonly redact: (text: string) => string = (text) => text,
+  ) {}
   begin(input: Admission) {
     const turn = ++this.turn
     if (turn > 40) {
@@ -124,16 +127,27 @@ export class AcpProjection {
           ? 'invoke_subagent'
           : update.name === 'manage_subagents'
             ? 'manage_subagents'
-            : update.name === 'read_file' || call.wrapper
+            : update.name === 'read_file' || update.name === 'search_web' || call.wrapper
               ? (update.name ?? 'call_mcp_tool')
               : 'acp_tool'
+      // Native tool payloads may contain private paths and model context. Keep only the search terms.
+      const raw = update.rawInput
+      const query =
+        name === 'search_web' && raw && typeof raw === 'object' && 'query' in raw && typeof raw.query === 'string'
+          ? this.redact(raw.query)
+          : undefined
       this.events.push({
         type: 'tool/call',
         turn: this.turn,
         step: 1,
         callId: call.id,
         name,
-        arguments: delegation ? JSON.stringify({ role: delegation }) : '{}',
+        arguments: delegation
+          ? JSON.stringify({ role: delegation })
+          : query
+            ? JSON.stringify({ query: query.slice(0, 1024) })
+            : '{}',
+        clipped: !!query && query.length > 1024,
         at: Date.now(),
       })
     }

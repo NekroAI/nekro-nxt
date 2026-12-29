@@ -115,6 +115,13 @@ it('routes an agent through the real server, an internal channel and a group ada
         expect(JSON.stringify(catalog.content)).toContain('star_probe')
         expect(JSON.stringify(catalog.content)).toContain('glob')
         expect(JSON.stringify(catalog.content)).not.toContain('bash')
+        expect(JSON.stringify(catalog.content)).not.toContain('web_search')
+        const legacy = await mcp.callTool({
+          name: 'call_nxt_tool',
+          arguments: { name: 'web_search', args: { query: '星图' } },
+        })
+        expect(legacy.isError).toBe(true)
+        expect(JSON.stringify(legacy.content)).toContain('search_web')
         const probe = await mcp.callTool({ name: 'call_nxt_tool', arguments: { name: 'star_probe', args: {} } })
         expect(JSON.stringify(probe.content)).toContain('北斗观测')
         const file = await mcp.callTool({
@@ -231,7 +238,7 @@ it('routes an agent through the real server, an internal channel and a group ada
         capabilities: {
           acpHostTools: true,
           fileTools: true,
-          webSearch: false,
+          webSearch: true,
           developmentShell: false,
           unrestrictedFileAccess: false,
           subagents: false,
@@ -417,8 +424,12 @@ it('routes an agent through the real server, an internal channel and a group ada
       })
       const work = await mount(developer.definition.id, 'WORK')
       try {
+        expect(work.schemas().map((t) => t.name)).not.toContain('web_search')
+        await expect(work.run('web_search', { query: '星图' }, 'search', new AbortController().signal)).rejects.toThrow(
+          '没有这个工具',
+        )
         expect(work.schemas().map((t) => t.name)).toEqual(
-          expect.arrayContaining(['web_search', 'read', 'write', process.platform === 'win32' ? 'pwsh' : 'bash']),
+          expect.arrayContaining(['read', 'write', process.platform === 'win32' ? 'pwsh' : 'bash']),
         )
         const response = await post('/api/mcp-servers', {
           displayName: '示例回声',

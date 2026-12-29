@@ -113,11 +113,16 @@ export function registerChannelTools(
         }),
       },
       ({ name, args }) => {
-        if (!host.schemas().some((tool) => tool.name === name))
-          return {
-            isError: true,
-            content: [{ type: 'text' as const, text: '工具不可用，请重新查询 list_nxt_tools。' }],
-          }
+        if (!host.schemas().some((tool) => tool.name === name)) {
+          // A resumed conversation may still remember the former DeepSeek tool.
+          const message =
+            name === 'web_search'
+              ? channel.repository.getAgentRevision(owner.agentRevisionId)?.capabilities.webSearch
+                ? '请直接调用内置的 search_web 搜索公开资料。'
+                : '网页搜索已关闭。'
+              : '工具不可用，请重新查询 list_nxt_tools。'
+          return { isError: true, content: [{ type: 'text' as const, text: message }] }
+        }
         return invoke(name, ({ id, signal }) => host.run(name, args, id, signal), args)
       },
     )
