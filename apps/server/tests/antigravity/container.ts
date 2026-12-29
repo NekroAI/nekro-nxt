@@ -1,33 +1,17 @@
+import { dockerStream, toolNames, settingsFor } from '../../src/antigravity/transport.js'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Writable } from 'node:stream'
-import { ndJsonStream, type Stream } from '@agentclientprotocol/sdk'
+import { type Stream } from '@agentclientprotocol/sdk'
 
 const image = 'nxt-agy-lab:1.6.5'
 const profile = 'nxt-agy-lab-profile'
 const label = 'ai.nekro.nxt=acp-lab'
 
-export const trialSettings = {
-  agentMode: '',
-  toolPermission: 'request-review',
-  permissions: {
-    allow: [
-      'send_channel_message',
-      'finish_channel_turn',
-      'conversation_history_read',
-      'conversation_history_search',
-      'asset_read_text',
-      'retract_channel_message',
-      'nudge_channel_member',
-      'notes_update',
-    ].map((name) => 'mcp(nekro_nxt/' + name + ')'),
-    deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)'],
-  },
-}
+export const trialSettings = settingsFor(toolNames)
 
 // Never pass host directories, CLI environment variables or a Docker socket into the experiment.
 export function dockerArgs(mode: 'login' | 'probe' | 'live' | 'check') {
@@ -114,27 +98,7 @@ async function execute(args: string[], timeoutMs: number, run: (stream: Stream) 
   proc.stdin.on('error', () => {
     /* child exit closes both ends */
   })
-  // The SDK may cancel its reader before Docker closes stdout.
-  let cancelled = false
-  const stream = ndJsonStream(
-    Writable.toWeb(proc.stdin),
-    new ReadableStream<Uint8Array>({
-      start(controller) {
-        proc.stdout.on('data', (chunk: Buffer) => {
-          if (!cancelled) controller.enqueue(chunk)
-        })
-        proc.stdout.once('end', () => {
-          if (!cancelled) controller.close()
-        })
-        proc.stdout.once('error', (error) => {
-          if (!cancelled) controller.error(error)
-        })
-      },
-      cancel() {
-        cancelled = true
-      },
-    }),
-  )
+  const stream = dockerStream(proc)
   const kill = () => {
     if (proc.exitCode === null) {
       try {

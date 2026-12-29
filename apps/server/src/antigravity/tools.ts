@@ -3,17 +3,21 @@ import { AssetIdSchema, ChannelMemberIdSchema, LogicalMessageIdSchema, type Mess
 import type { AgentSessionDriver, ChannelRuntime } from '@nekro-nxt/channel-runtime'
 import { z } from 'zod'
 import {
+  type AgentCommunicationPort,
   normalizeChannelMessageParts,
   readHistoryText,
   searchHistoryText,
   readChannelAssetText,
-} from '../../src/index.js'
-import { registerSchedule, type trialSchedule } from './schedule.js'
-import type { TrialChannel } from './channel.js'
+} from '../index.js'
+import { registerSchedule } from './schedule.js'
+import type { SecretRegistry } from '../secret-registry.js'
+import type { AcpChannel } from './channel.js'
 
-export type TrialPort = Pick<ChannelRuntime, 'sendMessage' | 'retractChannelMessage' | 'nudgeChannelMember'> & {
-  schedule?: ReturnType<typeof trialSchedule>
-}
+export type AcpPort = Pick<ChannelRuntime, 'retractChannelMessage' | 'nudgeChannelMember'> &
+  Pick<AgentCommunicationPort, 'sendMessage'> & {
+    secrets?: Pick<SecretRegistry, 'containsValue' | 'redact'>
+    schedule?: Parameters<typeof registerSchedule>[2]
+  }
 export type Delivery = { parts: MessagePart[]; replyTo?: z.output<typeof LogicalMessageIdSchema> }
 type Opening = Parameters<AgentSessionDriver['createSession']>[0]
 export type Execute = (
@@ -47,8 +51,8 @@ const filter = {
 export function registerChannelTools(
   server: McpServer,
   owner: Opening,
-  channel: TrialChannel,
-  port: TrialPort,
+  channel: AcpChannel,
+  port: AcpPort,
   execute: Execute,
 ) {
   const { channelId, episodeId } = owner

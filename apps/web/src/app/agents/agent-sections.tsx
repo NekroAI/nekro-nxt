@@ -1,3 +1,4 @@
+import { EnginePicker, isAntigravity, type AgentEngine } from './agent-engine.js'
 import { ArrowDown, ArrowUp, Maximize2, MessagesSquare, Minimize2, MoreHorizontal, Plus, Unplug } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { HostApiContracts, type PromptDocumentV1 } from '@nekro-nxt/contracts'
@@ -100,10 +101,12 @@ export type { DraftUpdate } from './agent-draft.js'
  * being created; a provider can then be added right here without leaving the page.
  */
 export function ModelSection({
+  engine,
   agent,
   draft,
   update,
 }: {
+  readonly engine: AgentEngine
   readonly agent: AgentSummary | undefined
   readonly draft: AgentDraft
   readonly update: DraftUpdate
@@ -118,179 +121,184 @@ export function ModelSection({
   const options = models.map((item) => ({ value: agentModelKey(item), label: modelLabel(item) }))
   return (
     <PropertyGroup id="profile-model" title="模型">
-      {models.length === 0 && !agent ? (
-        <div className={styles.createProvider}>
-          <Banner tone="warn">当前没有可用模型。请先保存一个供应商。</Banner>
-          {/* Saving here keeps everything already filled in on the page. */}
-          <AddModelProviderForm
-            onSaved={() => {
-              const first = api.getState().models[0]
-              if (first) update((current) => ({ ...current, modelKey: agentModelKey(first) }))
-            }}
-          />
-        </div>
-      ) : models.length === 0 ? (
-        <Banner
-          tone="bad"
-          action={
-            <Button size="small" onClick={() => go('/settings/models')}>
-              添加模型
-            </Button>
-          }
-        >
-          还没有可用模型，{agent?.name}现在无法回复
-        </Banner>
-      ) : missing ? (
-        <Banner
-          tone="warn"
-          action={
-            replacement ? (
-              <Button
-                size="small"
-                onClick={() => update((current) => ({ ...current, modelKey: agentModelKey(replacement) }))}
+      <EnginePicker engine={engine} draft={draft} update={update} />
+      {!engine.acp && (
+        <>
+          {models.length === 0 && !agent ? (
+            <div className={styles.createProvider}>
+              <Banner tone="warn">当前没有可用模型。请先保存一个供应商。</Banner>
+              {/* Saving here keeps everything already filled in on the page. */}
+              <AddModelProviderForm
+                onSaved={() => {
+                  const first = api.getState().models[0]
+                  if (first) update((current) => ({ ...current, modelKey: agentModelKey(first) }))
+                }}
+              />
+            </div>
+          ) : models.length === 0 ? (
+            <Banner
+              tone="bad"
+              action={
+                <Button size="small" onClick={() => go('/settings/models')}>
+                  添加模型
+                </Button>
+              }
+            >
+              还没有可用模型，{agent?.name}现在无法回复
+            </Banner>
+          ) : missing ? (
+            <Banner
+              tone="warn"
+              action={
+                replacement ? (
+                  <Button
+                    size="small"
+                    onClick={() => update((current) => ({ ...current, modelKey: agentModelKey(replacement) }))}
+                  >
+                    改用 {replacement.name}
+                  </Button>
+                ) : undefined
+              }
+            >
+              默认模型 {missing.model} 已不在供应商的模型列表里，可能已下线
+            </Banner>
+          ) : null}
+          <PropertyList>
+            <PropertyRow
+              label="主模型"
+              tip="负责理解消息、思考和回复"
+              badge={
+                model ? (
+                  <Chip tone={supportsImages(model) ? 'ok' : 'neutral'}>
+                    {supportsImages(model) ? '支持视觉' : '不支持视觉'}
+                  </Chip>
+                ) : undefined
+              }
+            >
+              <Select
+                className={styles.modelSelect}
+                aria-label="主模型"
+                value={model ? draft.modelKey : ''}
+                {...(model ? {} : { placeholder: '选择模型' })}
+                options={options}
+                onValueChange={(value) =>
+                  update((current) => {
+                    // A level the newly chosen model does not offer falls back to that model's default.
+                    const next = models.find((item) => agentModelKey(item) === value)
+                    const kept = next?.reasoning?.efforts.some((effort) => effort.id === current.effort) === true
+                    return { ...current, modelKey: value, effort: kept ? current.effort : '' }
+                  })
+                }
+              />
+            </PropertyRow>
+            {model?.reasoning ? (
+              <PropertyRow label="思考强度" layout="stacked" tip="越高，处理复杂问题越可靠，回答也越慢、用量越多">
+                <EffortSlider
+                  efforts={model.reasoning.efforts}
+                  defaultEffort={model.reasoning.defaultEffort}
+                  value={model.reasoning.efforts.some((effort) => effort.id === draft.effort) ? draft.effort : ''}
+                  onChange={(effort) => update((current) => ({ ...current, effort }))}
+                />
+              </PropertyRow>
+            ) : null}
+            <FallbackModelRows draft={draft} update={update} />
+            {model && !supportsImages(model) ? (
+              <PropertyRow
+                label="视觉模型"
+                description={vision ? '图片先由它描述，再交给主模型' : '不设置时，群里的图片会被跳过'}
               >
-                改用 {replacement.name}
-              </Button>
-            ) : undefined
-          }
-        >
-          默认模型 {missing.model} 已不在供应商的模型列表里，可能已下线
-        </Banner>
-      ) : null}
-      <PropertyList>
-        <PropertyRow
-          label="主模型"
-          tip="负责理解消息、思考和回复"
-          badge={
-            model ? (
-              <Chip tone={supportsImages(model) ? 'ok' : 'neutral'}>
-                {supportsImages(model) ? '支持视觉' : '不支持视觉'}
-              </Chip>
-            ) : undefined
-          }
-        >
-          <Select
-            className={styles.modelSelect}
-            aria-label="主模型"
-            value={model ? draft.modelKey : ''}
-            {...(model ? {} : { placeholder: '选择模型' })}
-            options={options}
-            onValueChange={(value) =>
-              update((current) => {
-                // A level the newly chosen model does not offer falls back to that model's default.
-                const next = models.find((item) => agentModelKey(item) === value)
-                const kept = next?.reasoning?.efforts.some((effort) => effort.id === current.effort) === true
-                return { ...current, modelKey: value, effort: kept ? current.effort : '' }
-              })
-            }
-          />
-        </PropertyRow>
-        {model?.reasoning ? (
-          <PropertyRow label="思考强度" layout="stacked" tip="越高，处理复杂问题越可靠，回答也越慢、用量越多">
-            <EffortSlider
-              efforts={model.reasoning.efforts}
-              defaultEffort={model.reasoning.defaultEffort}
-              value={model.reasoning.efforts.some((effort) => effort.id === draft.effort) ? draft.effort : ''}
-              onChange={(effort) => update((current) => ({ ...current, effort }))}
-            />
-          </PropertyRow>
-        ) : null}
-        <FallbackModelRows draft={draft} update={update} />
-        {model && !supportsImages(model) ? (
-          <PropertyRow
-            label="视觉模型"
-            description={vision ? '图片先由它描述，再交给主模型' : '不设置时，群里的图片会被跳过'}
-          >
-            <Select
-              className={styles.modelSelect}
-              aria-label="视觉模型"
-              value={vision ? draft.visionKey : ''}
-              options={[
-                { value: '', label: '不使用' },
-                ...models
-                  .filter(supportsImages)
-                  .map((item) => ({ value: agentModelKey(item), label: modelLabel(item) })),
-              ]}
-              onValueChange={(value) => update((current) => ({ ...current, visionKey: value }))}
-            />
-          </PropertyRow>
-        ) : null}
-        <PropertyRow
-          label="压缩阈值"
-          layout="stacked"
-          tip="对话累计到这个比例时自动压缩。调低回复更快、花费更少，但更早丢掉旧细节。"
-        >
-          <CompactionThresholdSlider
-            value={draft.compaction.thresholdRatio}
-            contextWindow={model?.contextWindow}
-            onChange={(thresholdRatio) =>
-              update((current) => ({
-                ...current,
-                compaction: {
-                  inSession: current.compaction.inSession,
-                  newSession: current.compaction.newSession,
-                  ...(thresholdRatio === undefined ? {} : { thresholdRatio }),
-                },
-              }))
-            }
-          />
-        </PropertyRow>
-        <PropertyRow
-          label="会话内压缩"
-          layout="stacked"
-          tip="上下文快满时，在当前会话里整理更早的内容。跟随主模型时能用上模型的缓存，更快也更省。"
-          description={
-            draft.compaction.inSession.mode === 'custom' &&
-            !sameAsMain(draft.compaction.inSession.model, model, draft.effort)
-              ? '和主模型或思考强度不同时，用不上模型的缓存。'
-              : undefined
-          }
-        >
-          <CompactionModelField
-            label="会话内压缩"
-            followLabel="跟随主模型"
-            value={draft.compaction.inSession.mode === 'custom' ? draft.compaction.inSession.model : undefined}
-            onChange={(chosen) =>
-              update((current) => ({
-                ...current,
-                compaction: {
-                  ...current.compaction,
-                  inSession: chosen ? { mode: 'custom', model: chosen } : { mode: 'follow' },
-                },
-              }))
-            }
-          />
-        </PropertyRow>
-        {model && supportsImages(model) ? <ImageRestoreRow value={draft.imageRestore} update={update} /> : null}
-        {model && supportsImages(model) ? (
-          <RequestImageLimitRow
-            value={draft.maxRequestImages}
-            transport={draftRequestImages(model, agent)}
-            update={update}
-          />
-        ) : null}
-        <PropertyRow
-          label="开新会话时压缩"
-          layout="stacked"
-          tip="开新会话需要摘要时，使用此模型整理上一段对话。选择更快的模型可缩短等待时间。"
-        >
-          <CompactionModelField
-            label="开新会话时压缩"
-            followLabel="跟随默认（设置 → 聊天）"
-            value={draft.compaction.newSession.mode === 'custom' ? draft.compaction.newSession.model : undefined}
-            onChange={(chosen) =>
-              update((current) => ({
-                ...current,
-                compaction: {
-                  ...current.compaction,
-                  newSession: chosen ? { mode: 'custom', model: chosen } : { mode: 'follow' },
-                },
-              }))
-            }
-          />
-        </PropertyRow>
-        <SubConversationModelRows draft={draft} update={update} />
-      </PropertyList>
+                <Select
+                  className={styles.modelSelect}
+                  aria-label="视觉模型"
+                  value={vision ? draft.visionKey : ''}
+                  options={[
+                    { value: '', label: '不使用' },
+                    ...models
+                      .filter(supportsImages)
+                      .map((item) => ({ value: agentModelKey(item), label: modelLabel(item) })),
+                  ]}
+                  onValueChange={(value) => update((current) => ({ ...current, visionKey: value }))}
+                />
+              </PropertyRow>
+            ) : null}
+            <PropertyRow
+              label="压缩阈值"
+              layout="stacked"
+              tip="对话累计到这个比例时自动压缩。调低回复更快、花费更少，但更早丢掉旧细节。"
+            >
+              <CompactionThresholdSlider
+                value={draft.compaction.thresholdRatio}
+                contextWindow={model?.contextWindow}
+                onChange={(thresholdRatio) =>
+                  update((current) => ({
+                    ...current,
+                    compaction: {
+                      inSession: current.compaction.inSession,
+                      newSession: current.compaction.newSession,
+                      ...(thresholdRatio === undefined ? {} : { thresholdRatio }),
+                    },
+                  }))
+                }
+              />
+            </PropertyRow>
+            <PropertyRow
+              label="会话内压缩"
+              layout="stacked"
+              tip="上下文快满时，在当前会话里整理更早的内容。跟随主模型时能用上模型的缓存，更快也更省。"
+              description={
+                draft.compaction.inSession.mode === 'custom' &&
+                !sameAsMain(draft.compaction.inSession.model, model, draft.effort)
+                  ? '和主模型或思考强度不同时，用不上模型的缓存。'
+                  : undefined
+              }
+            >
+              <CompactionModelField
+                label="会话内压缩"
+                followLabel="跟随主模型"
+                value={draft.compaction.inSession.mode === 'custom' ? draft.compaction.inSession.model : undefined}
+                onChange={(chosen) =>
+                  update((current) => ({
+                    ...current,
+                    compaction: {
+                      ...current.compaction,
+                      inSession: chosen ? { mode: 'custom', model: chosen } : { mode: 'follow' },
+                    },
+                  }))
+                }
+              />
+            </PropertyRow>
+            {model && supportsImages(model) ? <ImageRestoreRow value={draft.imageRestore} update={update} /> : null}
+            {model && supportsImages(model) ? (
+              <RequestImageLimitRow
+                value={draft.maxRequestImages}
+                transport={draftRequestImages(model, agent)}
+                update={update}
+              />
+            ) : null}
+            <PropertyRow
+              label="开新会话时压缩"
+              layout="stacked"
+              tip="开新会话需要摘要时，使用此模型整理上一段对话。选择更快的模型可缩短等待时间。"
+            >
+              <CompactionModelField
+                label="开新会话时压缩"
+                followLabel="跟随默认（设置 → 聊天）"
+                value={draft.compaction.newSession.mode === 'custom' ? draft.compaction.newSession.model : undefined}
+                onChange={(chosen) =>
+                  update((current) => ({
+                    ...current,
+                    compaction: {
+                      ...current.compaction,
+                      newSession: chosen ? { mode: 'custom', model: chosen } : { mode: 'follow' },
+                    },
+                  }))
+                }
+              />
+            </PropertyRow>
+            <SubConversationModelRows draft={draft} update={update} />
+          </PropertyList>
+        </>
+      )}
     </PropertyGroup>
   )
 }
@@ -572,6 +580,26 @@ export function CapabilitiesSection({
     enabled: boolean,
   ) => update((current) => ({ ...current, capabilities: { ...current.capabilities, [key]: enabled } }))
 
+  if (isAntigravity(draft.modelKey))
+    return (
+      <PropertyGroup id="profile-capabilities" title="能力">
+        <PropertyList>
+          <PropertyRow
+            label="频道工具"
+            description="支持发送与引用、查历史、读文本附件、更新笔记，以及平台支持的撤回和戳一戳。DSH 的子对话、扩展工具、文件和命令权限在此引擎下不生效。"
+          >
+            <Chip tone="ok">已启用</Chip>
+          </PropertyRow>
+          <PropertyRow label="定时任务" tip="频道成员可以请它设置提醒和周期任务">
+            <Switch
+              label="定时任务"
+              checked={caps.scheduledTasks}
+              onCheckedChange={(checked) => setCapability('scheduledTasks', checked)}
+            />
+          </PropertyRow>
+        </PropertyList>
+      </PropertyGroup>
+    )
   return (
     <PropertyGroup id="profile-capabilities" title="能力">
       <PropertyList>

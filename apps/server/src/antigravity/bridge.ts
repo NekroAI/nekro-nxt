@@ -10,10 +10,11 @@ export async function openBridge(
   host: '127.0.0.1' | 'host.docker.internal',
   register: (server: McpServer) => void,
   observation?: () => Promise<string>,
+  containsSecret?: (input: unknown) => boolean,
 ) {
   const authorization = 'Bearer ' + randomBytes(32).toString('hex')
   const handler = createMcpHandler(() => {
-    const server = new McpServer({ name: 'nxt-lab', version: '1.0.0' })
+    const server = new McpServer({ name: 'nekro_nxt', version: '1.0.0' })
     if (observation) {
       server.registerTool(
         'read_observation',
@@ -45,11 +46,14 @@ export async function openBridge(
         }
         chunks.push(bytes)
       }
+      const body = Buffer.concat(chunks)
+      if (containsSecret?.(JSON.parse(body.toString('utf8')))) {
+        res.writeHead(403).end()
+        return
+      }
       const headers = new Headers()
       for (const [key, value] of Object.entries(req.headers)) if (typeof value === 'string') headers.set(key, value)
-      const reply = await handler.fetch(
-        new Request('http://127.0.0.1/mcp', { method: 'POST', headers, body: Buffer.concat(chunks) }),
-      )
+      const reply = await handler.fetch(new Request('http://127.0.0.1/mcp', { method: 'POST', headers, body }))
       res.writeHead(reply.status, Object.fromEntries(reply.headers))
       res.end(Buffer.from(await reply.arrayBuffer()))
     })().catch(() => {
@@ -59,7 +63,7 @@ export async function openBridge(
   http.listen(0, '127.0.0.1')
   await once(http, 'listening')
   const address = http.address()
-  if (!address || typeof address === 'string') throw new Error('试验服务未获得端口。')
+  if (!address || typeof address === 'string') throw new Error('通信服务未获得端口。')
   const config: McpServerHttp & { type: 'http' } = {
     type: 'http',
     name: 'nekro_nxt',

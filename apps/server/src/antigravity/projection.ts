@@ -1,17 +1,17 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import type { AgentSessionDriver } from '@nekro-nxt/channel-runtime'
-import type { ChannelDeliveryState, ChannelResponseState } from '../../src/channel-reply-guard.js'
+import type { ChannelDeliveryState, ChannelResponseState } from '../channel-reply-guard.js'
 import {
   projectSessionOccupancy,
   projectChannelRuntime,
   type RuntimeProjectionEvent,
-} from '../../src/channel-runtime-projection.js'
+} from '../channel-runtime-projection.js'
 
 type Opening = Parameters<AgentSessionDriver['createSession']>[0]
 type Admission = Parameters<AgentSessionDriver['admit']>[0]
 
 /** One display group per prompt. Only the NXT receipt establishes a delivery. No raw ACP text or inputs. */
-export class TrialProjection {
+export class AcpProjection {
   private readonly events: RuntimeProjectionEvent[] = []
   private turn = 0
   private occupancy: ReturnType<typeof projectSessionOccupancy>
@@ -19,6 +19,10 @@ export class TrialProjection {
   constructor(private readonly owner: Opening) {}
   begin(input: Admission) {
     const turn = ++this.turn
+    if (turn > 40) {
+      const start = this.events.findIndex((e) => e.type === 'turn/start' && e.turn === turn - 39)
+      if (start > 0) this.events.splice(0, start)
+    }
     this.calls.clear()
     this.events.push({ type: 'turn/start', turn, at: Date.now() })
     this.append(input)
@@ -30,7 +34,7 @@ export class TrialProjection {
         type: 'turn/input',
         turn,
         source: 'nekro-nxt-channel',
-        messageId: 'lab-' + input.admissionId,
+        messageId: 'acp-' + input.admissionId,
         eventCount: input.events.length,
       },
       {

@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_ENGINE } from '@nekro-nxt/contracts'
 import { EMPTY_CHANNEL_MESSAGES, groupChannelMessages, mergeChannelMessages } from './channel-messages.js'
 import type { ProductActions } from './product-actions.js'
 import { callHostApi, HostRequestError, StaleHostReadError, workspaceApi } from './host-api-client.js'
@@ -423,8 +424,10 @@ const projectSnapshot = (json: SnapshotJson, successfulAt: number): ProductSnaps
     description: '',
     state: agent.runtimePhase ?? (agent.runtimeStatus === 'running' ? 'thinking' : 'idle'),
     model:
-      models.find((model) => model['provider'] === agent.model['provider'] && model.id === agent.model['model'])
-        ?.name ?? '未命名模型',
+      agent.model.provider === ANTIGRAVITY_ENGINE
+        ? 'Antigravity · ' + agent.model.model
+        : (models.find((model) => model['provider'] === agent.model['provider'] && model.id === agent.model['model'])
+            ?.name ?? '未命名模型'),
     modelRef: {
       provider: agent.model['provider'],
       model: agent.model['model'],

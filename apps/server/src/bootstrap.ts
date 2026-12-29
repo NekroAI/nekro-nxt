@@ -1,3 +1,6 @@
+import { ANTIGRAVITY_ENGINE } from '@nekro-nxt/contracts'
+import { SessionRouter, isAcpSession } from './antigravity/router.js'
+import type { AcpLaunch } from './antigravity/transport.js'
 import { CommandService, type RegisteredCommand } from './commands/service.js'
 import { commandLogObserver } from './commands/logging.js'
 import { RuntimeCompatibilityRegistry } from './runtime-compatibility.js'
@@ -196,6 +199,7 @@ const AUTHORING_PAUSE_ARCHIVE_MS = 30 * 24 * 60 * 60 * 1000
 const EXTENSION_REVIEW_POLL_MS = 3 * 60 * 1000
 
 export interface NekroRuntimeOptions {
+  readonly launchAntigravity?: AcpLaunch
   readonly logs?: HostLogService
   readonly feedbackEnvironment?: FeedbackEnvironment
   /** Production startup keeps inbound facts durable while migration and recovery settle. */
@@ -272,6 +276,7 @@ export class NekroRuntime {
   readonly authoring: AuthoringApplicationService
   readonly host: DshHostRuntime
   readonly channels: ChannelRuntime
+  readonly sessions: SessionRouter
   readonly commands: CommandService
   readonly internalConnectionId: ConnectionId
   /** Parent of every agent workspace (`<root>/<agentId>/`). */
@@ -374,6 +379,7 @@ export class NekroRuntime {
     readonly core: CoreService
     readonly host: DshHostRuntime
     readonly channels: ChannelRuntime
+    readonly sessions: SessionRouter
     readonly internalConnectionId: ConnectionId
     readonly workspaceRoot: string
     readonly dataRoot: string
@@ -425,6 +431,7 @@ export class NekroRuntime {
     this.host = input.host
     this.authoring = new AuthoringApplicationService(this)
     this.channels = input.channels
+    this.sessions = input.sessions
     this.commands = new CommandService({
       deferExecution: input.deferCommandExecution,
       repository: this.repository,
@@ -436,7 +443,7 @@ export class NekroRuntime {
             observer: commandLogObserver(input.logs, (channelId) => this.repository.getChannel(channelId)?.displayName),
           }),
       now: input.now,
-      running: (id) => this.host.sessionStatus(id) === 'running',
+      running: (id) => this.sessions.sessionStatus(id) === 'running',
       extensions: (agentId) => this.#extensionCommands(agentId),
       governance: () => this.#commandGovernance,
       compactionThreshold: () => this.host,
@@ -1578,7 +1585,29 @@ export class NekroRuntime {
         now,
       })
       const commandReference: { current?: CommandService } = {}
-      const channels = new ChannelRuntime(core, repository, repository, host, {
+      const sessions = new SessionRouter(
+        host,
+        repository,
+        path.dirname(options.coreDatabasePath),
+        assetService,
+        memberRelations,
+        {
+          sendMessage: (input) => {
+            const episode = repository.getEpisode(input.episodeId)
+            if (!episode || episode.status !== 'active') return Promise.reject(new Error('当前频道对话已关闭。'))
+            return outboundProcessor.send(
+              { ...input, channelId: episode.channelId, agentId: episode.agentId },
+              (message) => channels.sendMessage(message),
+            )
+          },
+          retractChannelMessage: (input) => channels.retractChannelMessage(input),
+          nudgeChannelMember: (input) => channels.nudgeChannelMember(input),
+          secrets,
+          schedule: { tasks: scheduledTasks, now },
+        },
+        options.launchAntigravity,
+      )
+      const channels: ChannelRuntime = new ChannelRuntime(core, repository, repository, sessions, {
         inboundHooks,
         onOutboundSettled: (snapshot) => outboundReference.current?.settled(snapshot),
         sanitizeInbound: (event) => redactInboundEvent(secrets, event),
@@ -1829,6 +1858,7 @@ export class NekroRuntime {
         core,
         host,
         channels,
+        sessions,
         internalConnectionId,
         workspaceRoot: authoringWorkspaceRoot,
         extensionService,
@@ -2139,7 +2169,8 @@ export class NekroRuntime {
         }
         // Right after the commit, before any upload of the same content can run.
         this.assetService.discardBlobs(purged.removedAssets)
-        const logs = await this.host.removeSessionLogs(purged.dshSessionIds)
+        this.sessions.purge(channelId)
+        const logs = await this.host.removeSessionLogs(purged.dshSessionIds.filter((id) => !isAcpSession(id)))
         if (logs.loaded.length > 0) {
           console.warn(
             `[nekro-nxt] 频道 ${channelId} 清除时还有 ${logs.loaded.length} 段对话在运行，它们的记录没有删除：${logs.loaded.join(', ')}`,
@@ -2173,9 +2204,12 @@ export class NekroRuntime {
    * for it, and bind them with `always` so every Web message triggers a reply.
    */
   async createAgentWithInternalChannel(content: AgentRevisionContent): Promise<AgentEntity> {
-    const models = await this.host.listAvailableLlmModels()
-    if (!models.some((model) => model.provider === content.model.provider && model.id === content.model.model)) {
-      throw new Error(`模型不在供应商的模型列表里：${content.model.provider}/${content.model.model}`)
+    if (content.model.provider === ANTIGRAVITY_ENGINE) await this.sessions.validate(content.model)
+    else {
+      const models = await this.host.listAvailableLlmModels()
+      if (!models.some((model) => model.provider === content.model.provider && model.id === content.model.model)) {
+        throw new Error(`模型不在供应商的模型列表里：${content.model.provider}/${content.model.model}`)
+      }
     }
     const agent = this.core.createAgentWithChannel(content, {
       connectionId: this.internalConnectionId,
@@ -2295,7 +2329,10 @@ export class NekroRuntime {
         objectVersion: revision.id,
         configurationRevision: JSON.stringify(revision.model),
       }
-      const check = await this.host.checkModelCompatibility(revision)
+      const check =
+        revision.model.provider === ANTIGRAVITY_ENGINE
+          ? await this.sessions.compatibility(revision.model)
+          : await this.host.checkModelCompatibility(revision)
       if (check === undefined) {
         this.host.setAgentCompatibility(revision.agentId, true)
         this.compatibility.record(identity, { status: 'compatible', phase: 'configuration', retryable: true })
@@ -2518,7 +2555,11 @@ export class NekroRuntime {
     const failures: unknown[] = []
     this.#unsubscribeDynamicApproval()
     this.connections.clearObservers()
-    for (const operation of [() => this.channels.dispose(), () => this.extensions.dispose()]) {
+    for (const operation of [
+      () => this.channels.dispose(),
+      () => this.sessions.dispose(),
+      () => this.extensions.dispose(),
+    ]) {
       try {
         await operation()
       } catch (error) {

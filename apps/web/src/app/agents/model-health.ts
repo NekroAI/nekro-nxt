@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_ENGINE } from '@nekro-nxt/contracts'
 import type { AgentSummary, ModelSummary } from '../../product-runtime.js'
 
 /**
@@ -9,7 +10,7 @@ export const missingAgentModel = (
   models: readonly Pick<ModelSummary, 'provider' | 'id'>[],
 ): { readonly provider: string; readonly model: string } | undefined => {
   const ref = agent.modelRef
-  if (!ref) return undefined
+  if (!ref || ref.provider === ANTIGRAVITY_ENGINE) return undefined
   return models.some((model) => model.provider === ref.provider && model.id === ref.model) ? undefined : ref
 }
 

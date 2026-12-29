@@ -286,6 +286,8 @@ export const HostApiErrorSchema = z
   })
   .strict()
 
+// Reserved, versioned with the agent's model selection. Never registered as a DSH LLM provider.
+export const ANTIGRAVITY_ENGINE = 'nxt:acp:antigravity'
 const AgentModelSchema = z
   .object({
     provider: NonEmptyStringSchema,
@@ -3787,6 +3789,23 @@ export const HostApiContracts = {
       .strict(),
     request: NoRequestBodySchema,
     response: z.object({ events: z.array(HostConnectionEventSchema), hasMore: z.boolean() }).strict(),
+    error: HostApiErrorSchema,
+  }),
+  antigravityOptions: defineContract({
+    method: 'POST',
+    path: '/api/antigravity/options',
+    params: EmptyParamsSchema,
+    request: z.object({ model: z.string().trim().min(1).max(200).optional() }).strict(),
+    response: z
+      .object({
+        models: z.array(NonEmptyStringSchema),
+        model: NonEmptyStringSchema,
+        efforts: z.array(NonEmptyStringSchema),
+        effort: z.string().optional(),
+        image: z.boolean(),
+        audio: z.boolean(),
+      })
+      .strict(),
     error: HostApiErrorSchema,
   }),
   createAgent: defineContract({

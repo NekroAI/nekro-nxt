@@ -1,3 +1,4 @@
+import { useAgentEngine, isAntigravity } from './agent-engine.js'
 import { Pencil } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { defaultImageUnderstandingPolicy, useProductStore } from '../../product-runtime.js'
@@ -55,7 +56,10 @@ function useNewAgentDraft() {
     previous.current = start
     setDraft((current) => ({
       ...current,
-      modelKey: models.some((item) => agentModelKey(item) === current.modelKey) ? current.modelKey : start.modelKey,
+      modelKey:
+        isAntigravity(current.modelKey) || models.some((item) => agentModelKey(item) === current.modelKey)
+          ? current.modelKey
+          : start.modelKey,
       capabilities: current.capabilities === before.capabilities ? start.capabilities : current.capabilities,
     }))
   }, [start, models])
@@ -77,7 +81,8 @@ export function AgentCreate() {
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
   const [active, pinSection] = useActiveSection(SECTIONS)
-  const model = models.find((item) => agentModelKey(item) === draft.modelKey)
+  const engine = useAgentEngine(draft, update, models)
+  const model = engine.model
   const name = draft.name.trim()
 
   const create = async () => {
@@ -99,7 +104,20 @@ export function AgentCreate() {
         ...(draft.effort && model.reasoning?.efforts.some((effort) => effort.id === draft.effort)
           ? { reasoningEffort: draft.effort }
           : {}),
-        capabilities: draft.capabilities,
+        capabilities: engine.acp
+          ? {
+              ...draft.capabilities,
+              webSearch: false,
+              subagents: false,
+              communityDocs: false,
+              dynamicCreation: false,
+              developmentShell: false,
+              fileTools: false,
+              unrestrictedFileAccess: false,
+              codeRun: false,
+              commandAccounts: [],
+            }
+          : draft.capabilities,
         imagePolicy: withImageRestore(
           imagePolicyFor(defaultImageUnderstandingPolicy(), model, vision),
           draft.imageRestore,
@@ -161,7 +179,7 @@ export function AgentCreate() {
           meta={
             <>
               <span>{model ? modelLabel(model) : '未选择模型'}</span>
-              <span>创建后可以绑定频道、安装扩展</span>
+              <span>{engine.acp ? '创建后可以绑定频道' : '创建后可以绑定频道、安装扩展'}</span>
             </>
           }
         />
@@ -175,7 +193,7 @@ export function AgentCreate() {
           />
         </div>
 
-        <ModelSection agent={undefined} draft={draft} update={update} />
+        <ModelSection engine={engine} agent={undefined} draft={draft} update={update} />
         <CapabilitiesSection agent={undefined} draft={draft} update={update} />
         <PersonaSection
           agent={undefined}

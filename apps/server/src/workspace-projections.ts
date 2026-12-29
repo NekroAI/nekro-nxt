@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_ENGINE } from '@nekro-nxt/contracts'
 import { optionalProjection, unavailableImageDiagnostics } from './auxiliary-projections.js'
 import {
   activityDurationMs,
@@ -657,6 +658,7 @@ export class WorkspaceProjections {
     for (const commit of runtime.core.listAgents()) {
       const agentId = commit.definition.id
       const name = commit.revision.displayName
+      if (commit.revision.model.provider === ANTIGRAVITY_ENGINE) continue
       const available = models?.some(
         (model) => model.provider === commit.revision.model.provider && model.id === commit.revision.model.model,
       )

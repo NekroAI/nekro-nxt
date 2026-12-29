@@ -1,0 +1,342 @@
+import { existsSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { client, RequestError, type ClientConnection } from '@agentclientprotocol/sdk'
+import { SessionModelUnavailableError, type AgentSessionDriver } from '@nekro-nxt/channel-runtime'
+import { ANTIGRAVITY_ENGINE, type ChannelId, type HostApiResponse } from '@nekro-nxt/contracts'
+import type { AgentModelSelection, AssetService } from '@nekro-nxt/core'
+import type { SqliteCoreRepository } from '@nekro-nxt/storage-sqlite'
+import type { AgentImageDiagnostics, ChannelMemberRelations } from '../session-image-context.js'
+import { AcpDriver, AcpReplyError } from './driver.js'
+import { AcpJournal } from '@nekro-nxt/storage-sqlite'
+import { AcpChannel } from './channel.js'
+import type { AcpPort } from './tools.js'
+import { configureSession, defaultModel, AcpConfigError } from './model.js'
+import { launchAntigravity, type AcpLaunch } from './transport.js'
+
+type Opening = Parameters<AgentSessionDriver['createSession']>[0]
+type Peer = {
+  driver: AcpDriver
+  connection: ClientConnection
+  close: () => Promise<void>
+  image: boolean
+  audio: boolean
+}
+export const isAcpSession = (id: string) => id.startsWith('acp-')
+const message = (error: unknown) =>
+  error instanceof AcpConfigError
+    ? error.message
+    : error instanceof RequestError && error.code === -32000
+      ? '请在服务端运行 bash scripts/antigravity.sh login 登录独立账号。'
+      : error instanceof RequestError && error.code === -32002
+        ? '找不到原来的 Antigravity 会话。请清空上下文后重试。'
+        : 'Antigravity 连接失败。请检查独立账号、Docker 和网络。'
+
+// Bind by immutable revision at creation, then by the persisted local session id, even after the agent changes engines.
+export class SessionRouter implements AgentSessionDriver {
+  private peer: Peer | undefined
+  private starting: Promise<Peer> | undefined
+  private journal: AcpJournal | undefined
+  private readonly owners = new Map<string, Opening>()
+  private readonly listeners = new Set<(channel: ChannelId) => void>()
+  private disposed = false
+  private readonly dirty = new Set<ChannelId>()
+  private timer: NodeJS.Timeout | undefined
+  private readonly runningChecks = new Map<string, Promise<HostApiResponse<'antigravityOptions'>>>()
+  constructor(
+    private readonly dsh: AgentSessionDriver,
+    private readonly repository: SqliteCoreRepository,
+    private readonly root: string,
+    private readonly assets: AssetService,
+    private readonly members: ChannelMemberRelations,
+    private readonly port: AcpPort,
+    private readonly launch: AcpLaunch = launchAntigravity,
+  ) {}
+
+  subscribe(listener: (channel: ChannelId) => void) {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+  private changed = (channel: ChannelId) => {
+    if (this.disposed) return
+    this.dirty.add(channel)
+    this.timer ??= setTimeout(() => {
+      this.timer = undefined
+      const channels = [...this.dirty]
+      this.dirty.clear()
+      for (const id of channels) for (const listener of this.listeners) listener(id)
+    }, 80)
+  }
+
+  private async limited<T>(connection: ClientConnection, operation: Promise<T>, ms = 35000) {
+    const timer = setTimeout(() => connection.close(new Error('Antigravity 请求超时。')), ms)
+    try {
+      return await operation
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private async start(): Promise<Peer> {
+    if (this.peer) await this.stop(this.peer)
+    const transport = await this.launch()
+    let driver: AcpDriver | undefined
+    const app = client()
+      .onNotification('session/update', ({ params }) => driver?.observe(params))
+      .onRequest('session/request_permission', () => ({ outcome: { outcome: 'cancelled' } }))
+    const connection = 'readable' in transport.target ? app.connect(transport.target) : app.connect(transport.target)
+    try {
+      const init = await this.limited(
+        connection,
+        connection.agent.request('initialize', { protocolVersion: 1, clientCapabilities: {} }),
+      )
+      const capabilities = init.agentCapabilities
+      const meta = capabilities?._meta?.['antigravity']
+      if (
+        init.protocolVersion !== 1 ||
+        !capabilities?.mcpCapabilities?.http ||
+        !capabilities.sessionCapabilities?.close ||
+        !capabilities.sessionCapabilities.resume ||
+        !meta ||
+        typeof meta !== 'object' ||
+        !('systemPrompt' in meta) ||
+        !meta.systemPrompt ||
+        typeof meta.systemPrompt !== 'object' ||
+        !('append' in meta.systemPrompt) ||
+        meta.systemPrompt.append !== true
+      )
+        throw new AcpConfigError('当前 Antigravity 版本缺少必要的会话能力，请更新服务端镜像。')
+      const folder = join(this.root, 'antigravity')
+      mkdirSync(folder, { recursive: true, mode: 0o700 })
+      this.journal ??= new AcpJournal(join(folder, 'sessions.sqlite'), this.repository)
+      const channel = new AcpChannel(this.repository, this.members, this.assets, capabilities.promptCapabilities ?? {})
+      driver = new AcpDriver(
+        connection.agent,
+        'readable' in transport.target ? 'host.docker.internal' : '127.0.0.1',
+        this.port,
+        channel,
+        true,
+        this.journal,
+        true,
+        undefined,
+        () => true,
+        this.changed,
+        () => connection.close(),
+      )
+      const peer = {
+        driver,
+        connection,
+        close: transport.close,
+        image: !!capabilities.promptCapabilities?.image,
+        audio: !!capabilities.promptCapabilities?.audio,
+      }
+      this.peer = peer
+      return peer
+    } catch (error) {
+      connection.close()
+      await transport.close()
+      throw error
+    }
+  }
+
+  private async ready() {
+    if (this.disposed) throw new Error('服务已停止。')
+    if (this.peer && !this.peer.connection.signal.aborted) return this.peer
+    this.starting ??= this.start().finally(() => {
+      this.starting = undefined
+    })
+    return this.starting
+  }
+
+  options(model?: string) {
+    const key = model ?? defaultModel.model
+    const existing = this.runningChecks.get(key)
+    if (existing) return existing
+    const task = this.inspect(key)
+      .catch((error: unknown) => {
+        if (error instanceof RequestError && error.code === -32000 && !this.owners.size) this.peer?.connection.close()
+        throw new AcpConfigError(message(error))
+      })
+      .finally(() => this.runningChecks.delete(key))
+    this.runningChecks.set(key, task)
+    return task
+  }
+  private async inspect(model: string): Promise<HostApiResponse<'antigravityOptions'>> {
+    const { connection, image, audio } = await this.ready()
+    const ctx = connection.agent
+    const { sessionId, configOptions } = await this.limited(
+      connection,
+      ctx.request('session/new', { cwd: '/tmp', mcpServers: [] }),
+    )
+    try {
+      const settings = await this.limited(
+        connection,
+        configureSession(ctx, sessionId, configOptions ?? [], { ...defaultModel, model }),
+      )
+      const options = settings.find((o) => o.id === 'model')
+      const levels = settings.find((o) => o.id === 'thought_level')
+      if (!options?.values.includes(options.current)) throw new AcpConfigError('Antigravity 没有返回可用模型。')
+      return {
+        models: options.values,
+        model: options.current,
+        efforts: levels?.values ?? [],
+        ...(levels ? { effort: levels.current } : {}),
+        image,
+        audio,
+      }
+    } finally {
+      await this.limited(connection, ctx.request('session/close', { sessionId }))
+    }
+  }
+  async validate(selection: AgentModelSelection) {
+    const available = await this.options(selection.model)
+    if (
+      selection.model !== available.model ||
+      (selection.reasoningEffort && !available.efforts.includes(selection.reasoningEffort))
+    )
+      throw new AcpConfigError('请重新选择 Antigravity 模型和思考强度。')
+  }
+  async compatibility(selection: AgentModelSelection) {
+    try {
+      await this.validate(selection)
+      return undefined
+    } catch (error) {
+      return message(error)
+    }
+  }
+  private async open(input: Opening) {
+    try {
+      const { driver, connection } = await this.ready()
+      const id = await this.limited(connection, driver.createSession(input))
+      this.owners.set(id, input)
+      return id
+    } catch (error) {
+      throw new SessionModelUnavailableError(message(error))
+    }
+  }
+  createSession(input: Opening) {
+    const revision = this.repository.getAgentRevision(input.agentRevisionId)
+    if (!revision || revision.agentId !== input.agentId) throw new Error('找不到会话的智能体版本。')
+    return revision.model.provider === ANTIGRAVITY_ENGINE ? this.open(input) : this.dsh.createSession(input)
+  }
+  private async ensure(id: string) {
+    const owner = this.owners.get(id)
+    if (!owner) throw new Error('Antigravity 会话已关闭。')
+    const peer = await this.ready()
+    const existing = peer.driver.sessions.get(id)
+    if (existing?.failed && !(existing.failed instanceof AcpReplyError)) {
+      // Retire the failed session's bridge. Only a new admission may reopen it, never a transport retry.
+      await this.limited(peer.connection, peer.driver.cancelSession(id), 12000)
+    }
+    if (!peer.driver.sessions.has(id)) await this.open(owner)
+    return peer.driver
+  }
+  private current(id: string) {
+    return this.peer?.driver.sessions.has(id) ? this.peer.driver : undefined
+  }
+  imageDiagnostics(input: Opening['agentId'], model: AgentModelSelection): AgentImageDiagnostics {
+    const image = this.peer?.image === true && !this.peer.connection.signal.aborted
+    return {
+      route: image ? { mode: 'direct', provider: model.provider, model: model.model } : { mode: 'unavailable' },
+      activeSessions: [...this.owners.values()].filter((owner) => owner.agentId === input).length,
+      residentImages: 0,
+      duplicateImagesSkipped: 0,
+      blockers: image ? [] : ['当前 Antigravity 会话未提供图片输入。'],
+    }
+  }
+  snapshot(id: string) {
+    return this.current(id)?.snapshot(id)
+  }
+  sessionStatus(id: string) {
+    return isAcpSession(id) ? (this.current(id)?.sessionStatus(id) ?? 'idle') : this.dsh.sessionStatus(id)
+  }
+  shouldCompactIdleSession(id: string) {
+    return !isAcpSession(id) && !!this.dsh.shouldCompactIdleSession?.(id)
+  }
+  listPendingAdmissions(id: string) {
+    return isAcpSession(id) ? (this.current(id)?.listPendingAdmissions(id) ?? []) : this.dsh.listPendingAdmissions(id)
+  }
+  findAdmissionMessage(id: string, key: Parameters<AgentSessionDriver['findAdmissionMessage']>[1]) {
+    return isAcpSession(id) ? this.current(id)?.findAdmissionMessage(id, key) : this.dsh.findAdmissionMessage(id, key)
+  }
+  async whenIdle(id: string) {
+    if (!isAcpSession(id)) return this.dsh.whenIdle?.(id)
+    await this.current(id)
+      ?.whenIdle(id)
+      .catch(() => {
+        this.changedFor(id)
+      })
+  }
+  private changedFor(id: string) {
+    const owner = this.owners.get(id)
+    if (owner) this.changed(owner.channelId)
+  }
+  async admit(input: Parameters<AgentSessionDriver['admit']>[0]) {
+    if (!isAcpSession(input.dshSessionId)) return this.dsh.admit(input)
+    const driver = await this.ensure(input.dshSessionId)
+    return driver.admit(input)
+  }
+  async notifyConsoleOutbound(input: Parameters<AgentSessionDriver['notifyConsoleOutbound']>[0]) {
+    if (!isAcpSession(input.dshSessionId)) return this.dsh.notifyConsoleOutbound(input)
+    return (await this.ensure(input.dshSessionId)).notifyConsoleOutbound(input)
+  }
+  async applyCompatibleRevision(input: Parameters<AgentSessionDriver['applyCompatibleRevision']>[0]) {
+    const id = input.dshSessionId
+    if (!isAcpSession(id)) return this.dsh.applyCompatibleRevision(input)
+    const driver = await this.ensure(id)
+    await driver.applyCompatibleRevision(input)
+    this.owners.set(id, driver.sessions.get(id)!.owner)
+  }
+  async createHandoffSummary(input: Parameters<AgentSessionDriver['createHandoffSummary']>[0]) {
+    const current = this.repository.getAgent(input.episode.agentId)
+    if (isAcpSession(input.dshSessionId) || current?.revision.model.provider === ANTIGRAVITY_ENGINE)
+      await this.whenIdle(input.dshSessionId)
+    if (!isAcpSession(input.dshSessionId)) return this.dsh.createHandoffSummary(input)
+    if (!this.peer) throw new Error('原会话暂时不可用。')
+    return this.peer.driver.createHandoffSummary(input)
+  }
+  async interruptTurn(id: string, reason: string) {
+    if (!isAcpSession(id)) return this.dsh.interruptTurn(id, reason)
+    const peer = this.peer
+    if (!peer?.driver.sessions.has(id)) return { interrupted: false, retainedPending: 0 }
+    return this.limited(peer.connection, peer.driver.interruptTurn(id), 12000)
+  }
+  async cancelSession(id: string, reason: Parameters<AgentSessionDriver['cancelSession']>[1]) {
+    if (!isAcpSession(id)) return this.dsh.cancelSession(id, reason)
+    this.owners.delete(id)
+    const peer = this.peer
+    if (peer)
+      await this.limited(peer.connection, peer.driver.cancelSession(id), 12000).catch((error) => {
+        if (!peer.connection.signal.aborted) throw error
+      })
+  }
+  private async stop(peer: Peer) {
+    if (this.peer === peer) this.peer = undefined
+    try {
+      await this.limited(
+        peer.connection,
+        Promise.allSettled([...peer.driver.sessions.keys()].map((id) => peer.driver.cancelSession(id))),
+        12000,
+      )
+    } finally {
+      peer.connection.close()
+      await peer.close()
+    }
+  }
+  purge(channel: ChannelId) {
+    const file = join(this.root, 'antigravity', 'sessions.sqlite')
+    if (!this.journal && existsSync(file)) this.journal = new AcpJournal(file, this.repository)
+    this.journal?.purge(channel)
+  }
+  async dispose() {
+    this.disposed = true
+    clearTimeout(this.timer)
+    this.listeners.clear()
+    await this.starting?.catch(() => undefined)
+    await Promise.allSettled(this.runningChecks.values())
+    try {
+      if (this.peer) await this.stop(this.peer)
+    } finally {
+      this.journal?.close()
+    }
+  }
+}

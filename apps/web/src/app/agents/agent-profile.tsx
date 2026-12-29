@@ -1,3 +1,4 @@
+import { useAgentEngine } from './agent-engine.js'
 import { History, MessagesSquare, MoreHorizontal, Pencil, Share2, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
@@ -150,6 +151,7 @@ export function AgentProfile({ agent }: { readonly agent: AgentSummary }) {
   const models = useProductStore((state) => state.models)
   const channels = useProductStore((state) => state.channels)
   const { base, draft, update, reset } = useAgentDraft(agent)
+  const engine = useAgentEngine(draft, update, models)
   const changes = draftChanges(base, draft)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
@@ -177,7 +179,7 @@ export function AgentProfile({ agent }: { readonly agent: AgentSummary }) {
   const model = models.find((item) => agentModelKey(item) === base.modelKey)
 
   const save = async () => {
-    const chosen = models.find((item) => agentModelKey(item) === draft.modelKey)
+    const chosen = engine.model
     const vision = models.find((item) => agentModelKey(item) === draft.visionKey)
     if (!draft.name.trim()) {
       setSaveError('名称不能为空')
@@ -347,7 +349,7 @@ export function AgentProfile({ agent }: { readonly agent: AgentSummary }) {
 
         <CompatibilityNotices agentId={agent.id} providerId={agent.modelRef?.provider} />
 
-        <ModelSection agent={agent} draft={draft} update={update} />
+        <ModelSection engine={engine} agent={agent} draft={draft} update={update} />
         <ChannelsSection agent={agent} onBind={setBindIntent} />
         <CapabilitiesSection agent={agent} draft={draft} update={update} />
         <ExtensionsSection agent={agent} />

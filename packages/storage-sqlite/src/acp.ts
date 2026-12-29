@@ -1,15 +1,22 @@
 import { DatabaseSync } from 'node:sqlite'
 import type { AgentSessionDriver } from '@nekro-nxt/channel-runtime'
 import { isSessionCompatibleRevision } from '@nekro-nxt/channel-runtime'
-import { AdmissionIdSchema, ChannelEventIdSchema, type AdmissionId, type EpisodeId } from '@nekro-nxt/contracts'
-import type { SqliteCoreRepository } from '@nekro-nxt/storage-sqlite'
+import {
+  AdmissionIdSchema,
+  AgentRevisionIdSchema,
+  ChannelEventIdSchema,
+  type AdmissionId,
+  type ChannelId,
+  type EpisodeId,
+} from '@nekro-nxt/contracts'
+import type { SqliteCoreRepository } from './index.js'
 import { z } from 'zod'
 
 type Opening = Parameters<AgentSessionDriver['createSession']>[0]
 type Admission = Parameters<AgentSessionDriver['admit']>[0]
 
-/** Only used in a disposable trial. The product database still owns events, bindings, admissions and outbox. */
-export class TrialJournal {
+/** The Core database owns messages and receipts. This journal owns only ACP mappings and its inbox. */
+export class AcpJournal {
   private readonly db: DatabaseSync
   constructor(
     filename: string,
@@ -24,24 +31,34 @@ export class TrialJournal {
         id TEXT PRIMARY KEY, episode TEXT NOT NULL REFERENCES sessions(episode), events TEXT NOT NULL, context TEXT NOT NULL,
         state TEXT NOT NULL CHECK(state IN ('queued','submitted','completed','cancelled','uncertain'))
       );
+      CREATE INDEX IF NOT EXISTS inbox_episode_state ON inbox(episode,state);
       UPDATE inbox SET state='uncertain' WHERE state='submitted';
     `)
   }
 
+  purge(channel: ChannelId) {
+    this.db.prepare('DELETE FROM inbox WHERE episode IN (SELECT episode FROM sessions WHERE channel=?)').run(channel)
+    this.db.prepare('DELETE FROM sessions WHERE channel=?').run(channel)
+  }
   close() {
     this.db.close()
   }
 
   resolve(input: Opening) {
     const revision = this.repository.getAgentRevision(input.agentRevisionId)
-    if (!revision || revision.agentId !== input.agentId) throw new Error('找不到试验会话固定的智能体版本。')
+    if (!revision || revision.agentId !== input.agentId) throw new Error('找不到 Antigravity 会话固定的智能体版本。')
     const row = this.db.prepare('SELECT * FROM sessions WHERE episode=?').get(input.episodeId)
     if (!row) {
       if (this.repository.getEpisode(input.episodeId)?.status === 'active') throw new Error('恢复时缺少原会话记录。')
       return { model: revision.model, previous: undefined }
     }
-    if (row['channel'] !== input.channelId || row['revision'] !== input.agentRevisionId)
-      throw new Error('原会话不属于当前频道或版本。')
+    if (row['channel'] !== input.channelId) throw new Error('原会话不属于当前频道。')
+    if (row['revision'] !== input.agentRevisionId) {
+      // A crash between the journal CAS and Core's commit may only reconcile compatible revisions.
+      const saved = this.repository.getAgentRevision(AgentRevisionIdSchema.parse(row['revision']))
+      if (!saved || !isSessionCompatibleRevision(saved, revision)) throw new Error('原会话不属于当前智能体版本。')
+      this.db.prepare('UPDATE sessions SET revision=? WHERE episode=?').run(revision.id, input.episodeId)
+    }
     return { model: revision.model, previous: z.string().min(1).parse(row['remote']) }
   }
 
@@ -118,14 +135,18 @@ export class TrialJournal {
 
   mark(id: AdmissionId, state: 'submitted' | 'completed' | 'cancelled' | 'uncertain') {
     const expected = state === 'submitted' ? 'queued' : 'submitted'
-    const result = this.db.prepare('UPDATE inbox SET state=? WHERE id=? AND state=?').run(state, id, expected)
+    const result = this.db
+      .prepare(
+        "UPDATE inbox SET state=?,context=CASE WHEN ?='submitted' THEN '{}' ELSE context END WHERE id=? AND state=?",
+      )
+      .run(state, state, id, expected)
     if (result.changes !== 1) throw new Error('收件箱状态已变化。')
   }
 
-  // Rebuild the synthetic inbox from its channel facts. Never replay a submitted prompt on uncertainty.
+  // Rebuild the inbox from its channel facts. Never replay a submitted prompt on uncertainty.
   pending(input: Opening, localId: string): Admission[] {
     const binding = this.repository.getBinding(input.channelId)
-    if (!binding || binding.agentId !== input.agentId) throw new Error('试验频道绑定已改变。')
+    if (!binding || binding.agentId !== input.agentId) throw new Error('频道绑定已改变。')
     return this.db
       .prepare("SELECT id,events,context FROM inbox WHERE episode=? AND state='queued' ORDER BY rowid")
       .all(input.episodeId)

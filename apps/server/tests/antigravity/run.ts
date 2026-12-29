@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util'
-import { configureSession, defaultModel, TrialConfigError } from './model.js'
+import { configureSession, defaultModel, AcpConfigError } from '../../src/antigravity/model.js'
 import { execFileSync } from 'node:child_process'
 import { client, RequestError } from '@agentclientprotocol/sdk'
 import { checkLabAccount, dockerArgs, requireLabProfile, withContainer } from './container.js'
@@ -10,7 +10,7 @@ const { values } = parseArgs({
   options: { model: { type: 'string' }, 'thought-level': { type: 'string' }, correct: { type: 'boolean' } },
 })
 if (mode !== 'live' && mode !== 'group' && (mode !== 'options' || values.correct) && Object.keys(values).length)
-  throw new TrialConfigError('此试验不支持这些选项。')
+  throw new AcpConfigError('此试验不支持这些选项。')
 const selection = {
   ...defaultModel,
   model: values.model ?? defaultModel.model,
@@ -144,7 +144,7 @@ if (mode === 'login') {
     }
   } catch (error) {
     console.error(
-      error instanceof TrialConfigError
+      error instanceof AcpConfigError
         ? error.message
         : error instanceof RequestError && error.code === -32000
           ? '试验账号未登录 (-32000)，请先运行 acp:trial login。'

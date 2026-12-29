@@ -1,8 +1,10 @@
+import { isAcpSession } from './antigravity/router.js'
 import { snapshotSubConversations } from './host-routes-sub-conversations.js'
 import { DSH_RUNTIME_RELEASE } from '@nekro-nxt/dsh-compat/release'
 import { z } from 'zod'
 import type { AddonId, HostApiResponse } from '@nekro-nxt/contracts'
 import {
+  ANTIGRAVITY_ENGINE,
   HostApiContracts,
   configFields,
   type AgentId,
@@ -60,6 +62,18 @@ export const assembleChannelRuntime = (
   if (!binding) return emptyChannelRuntimeProjection(channelId)
   const episode = runtime.repository.getActiveEpisode(channelId, binding.agentId)
   const pendingInjectCount = episode === undefined ? 0 : runtime.repository.listRecoverableAdmissions(episode.id).length
+  if (episode?.dshSessionId && isAcpSession(episode.dshSessionId)) {
+    const live = runtime.sessions.snapshot(episode.dshSessionId)
+    if (live) return live
+    return projectChannelRuntime({
+      channelId,
+      agentId: binding.agentId,
+      episodeId: episode.id,
+      sessionStatus: 'missing',
+      pendingInjectCount,
+      events: [],
+    })
+  }
   const live = episode?.dshSessionId === undefined ? undefined : runtime.host.tryLiveSession(episode.dshSessionId)
   const metrics =
     episode?.dshSessionId === undefined ? undefined : runtime.host.sessionRuntimeMetrics(episode.dshSessionId)
@@ -100,7 +114,12 @@ export const assembleChannelToolCall = (runtime: NekroRuntime, channelId: Channe
   const binding = runtime.core.listBindings(channelId)[0]
   if (!binding) return undefined
   const episode = runtime.repository.getActiveEpisode(channelId, binding.agentId)
-  if (episode?.dshSessionId === undefined || !runtime.host.tryLiveSession(episode.dshSessionId)) return undefined
+  if (
+    episode?.dshSessionId === undefined ||
+    isAcpSession(episode.dshSessionId) ||
+    !runtime.host.tryLiveSession(episode.dshSessionId)
+  )
+    return undefined
   return findToolCallDetail(runtime.host.normalizedSessionEvents(episode.dshSessionId), callId)
 }
 
@@ -108,7 +127,7 @@ export const assembleChannelRuntimeInput = (runtime: NekroRuntime, channelId: Ch
   const binding = runtime.core.listBindings(channelId)[0]
   if (!binding) return undefined
   const episode = runtime.repository.getActiveEpisode(channelId, binding.agentId)
-  if (episode?.dshSessionId === undefined) return undefined
+  if (episode?.dshSessionId === undefined || isAcpSession(episode.dshSessionId)) return undefined
   return runtime.host.sessionInput(episode.dshSessionId, messageId)
 }
 
@@ -116,7 +135,7 @@ export const assembleChannelRuntimeContext = (runtime: NekroRuntime, channelId: 
   const binding = runtime.core.listBindings(channelId)[0]
   if (!binding) return unavailableSessionContext
   const episode = runtime.repository.getActiveEpisode(channelId, binding.agentId)
-  if (episode?.dshSessionId === undefined) return unavailableSessionContext
+  if (episode?.dshSessionId === undefined || isAcpSession(episode.dshSessionId)) return unavailableSessionContext
   return runtime.host.sessionContext(episode.dshSessionId) ?? unavailableSessionContext
 }
 
@@ -347,7 +366,7 @@ export const projectExtensions = (runtime: NekroRuntime) => {
 
 export const projectDynamicInventory = (runtime: NekroRuntime, agentId: AgentId) =>
   runtime.repository.listActiveEpisodesForAgent(agentId).flatMap((episode) => {
-    if (!episode.dshSessionId) return []
+    if (!episode.dshSessionId || isAcpSession(episode.dshSessionId)) return []
     try {
       const policy = runtime.host.dynamicAuthoringPolicy(episode.dshSessionId)
       return runtime.host.dynamicInventory(episode.dshSessionId).map((row) => ({
@@ -485,10 +504,13 @@ export class HostQueries {
       Promise.all(
         runtime.core.listAgents().map(async (commit) => ({
           revisionId: commit.revision.id,
-          value: await optionalProjection(
-            () => runtime.host.getAgentImageDiagnostics(commit.revision),
-            unavailableImageDiagnostics,
-          ),
+          value:
+            commit.revision.model.provider === ANTIGRAVITY_ENGINE
+              ? runtime.sessions.imageDiagnostics(commit.revision.agentId, commit.revision.model)
+              : await optionalProjection(
+                  () => runtime.host.getAgentImageDiagnostics(commit.revision),
+                  unavailableImageDiagnostics,
+                ),
         })),
       ),
       optionalProjection(() => runtime.host.getWebSearchCapabilityStatus(), {

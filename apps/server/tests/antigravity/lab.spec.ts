@@ -11,7 +11,8 @@ import { expect, it, vi } from 'vitest'
 import { checkScenario } from './scenario.js'
 import { withLab, checkConversation, checkGroup, withTrialFiles } from './lab.js'
 import { dockerArgs, trialSettings, usageStatus } from './container.js'
-import { persona } from './driver.js'
+import { persona } from './lab.js'
+import { communicationPolicy } from '../../src/antigravity/channel.js'
 
 async function invoke(endpoint: McpServerHttp, name: string, args: Record<string, unknown>) {
   const client = new Client({ name: 'fictional', version: '1.0.0' })
@@ -60,7 +61,10 @@ function fixture(script?: Script) {
     .onRequest('session/new', ({ params }) => {
       const mcp = params.mcpServers[0]
       if (!mcp || !('type' in mcp) || mcp.type !== 'http') throw new Error('Expected HTTP MCP')
-      if (!script) expect(params._meta).toEqual({ antigravity: { systemPrompt: { append: persona } } })
+      if (!script)
+        expect(params._meta).toEqual({
+          antigravity: { systemPrompt: { append: communicationPolicy + '\n' + persona } },
+        })
       const sessionId = 'test-' + endpoints.size
       endpoints.set(sessionId, mcp)
       return { sessionId }
@@ -670,7 +674,7 @@ it('embeds only authorized media once per input and keeps a text reference when 
     expect(seen[1]).toHaveLength(1)
     expect(seen[1]?.[0]).toHaveProperty('text', expect.stringContaining(assetId))
     expect(repository.canAccessAsset(assetId, second)).toBe(false)
-    expect(JSON.stringify(driver.snapshot('lab-' + driver.turns[0]!.episodeId))).not.toContain(data.toString('base64'))
+    expect(JSON.stringify(driver.snapshot('acp-' + driver.turns[0]!.episodeId))).not.toContain(data.toString('base64'))
   })
 })
 
@@ -831,7 +835,7 @@ it('applies revision model settings in dependency order and rejects unsupported 
       return { configOptions: configured('two', params.configId === 'model' ? 'low' : 'high') }
     })
     .onRequest('session/close', () => ({}))
-  const selection = { provider: 'antigravity', model: 'two', reasoningEffort: 'high' }
+  const selection = { provider: 'nxt:acp:antigravity', model: 'two', reasoningEffort: 'high' }
   await withLab(
     remote,
     async ({ receive, first, driver }) => {

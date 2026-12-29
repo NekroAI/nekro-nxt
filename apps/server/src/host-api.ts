@@ -647,7 +647,7 @@ export const createNekroHostApi = (
   const unsubscribeRuntimeStatus = runtime.host.subscribeRuntimeStatus(() => {
     broadcast({ event: 'snapshot-changed', data: { changed: true } })
   })
-  const unsubscribeChannelRuntime = runtime.host.subscribeChannelRuntime((channelId) => {
+  const publishChannelRuntime: Parameters<typeof runtime.host.subscribeChannelRuntime>[0] = (channelId) => {
     if (!runtime.repository.getChannel(channelId)) return
     const projection = assembleChannelRuntime(runtime, channelId)
     const revision = nextRevision(runtimeRevision, channelId)
@@ -659,7 +659,9 @@ export const createNekroHostApi = (
           ? { ...projection, turns: [], revision, truncated: true }
           : data,
     })
-  })
+  }
+  const unsubscribeChannelRuntime = runtime.host.subscribeChannelRuntime(publishChannelRuntime)
+  const unsubscribeAcp = runtime.sessions.subscribe(publishChannelRuntime)
   const unsubscribeDshSettings = runtime.host.onDshSettingsChanged((namespace, revision) => {
     broadcast({
       event: 'dsh-settings-changed',
@@ -865,6 +867,7 @@ export const createNekroHostApi = (
       unsubscribeConnectionChanges()
       unsubscribeRuntimeStatus()
       unsubscribeChannelRuntime()
+      unsubscribeAcp()
       unsubscribeDshSettings()
       unsubscribeDshCredentials()
       for (const disposer of disposers.splice(0)) disposer()

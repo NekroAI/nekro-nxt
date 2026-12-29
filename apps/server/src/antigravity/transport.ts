@@ -1,0 +1,147 @@
+import { execFile, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { type Readable, Writable } from 'node:stream'
+import { promisify } from 'node:util'
+import { ndJsonStream, type AgentApp, type Stream } from '@agentclientprotocol/sdk'
+import { AcpConfigError } from './model.js'
+
+export type AcpLaunch = () => Promise<{ target: Stream | AgentApp; close: () => Promise<void> }>
+const docker = promisify(execFile)
+const image = 'nxt-agy:1.6.5'
+export const toolNames = [
+  'send_channel_message',
+  'finish_channel_turn',
+  'conversation_history_read',
+  'conversation_history_search',
+  'asset_read_text',
+  'retract_channel_message',
+  'nudge_channel_member',
+  'notes_update',
+]
+const tasks = [
+  'schedule_create',
+  'schedule_list',
+  'schedule_update',
+  'schedule_pause',
+  'schedule_resume',
+  'schedule_delete',
+  'schedule_run_now',
+]
+export const settingsFor = (tools: readonly string[]) => ({
+  agentMode: '',
+  toolPermission: 'request-review',
+  permissions: {
+    allow: tools.map((name) => 'mcp(nekro_nxt/' + name + ')'),
+    deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)'],
+  },
+})
+
+export function profileName() {
+  const name = process.env['NEKRO_ANTIGRAVITY_PROFILE'] ?? 'nxt-agy-profile'
+  if (!/^nxt-agy-profile(?:-[a-z0-9_-]{1,48})?$/.test(name))
+    throw new AcpConfigError('Antigravity 独立账号卷名称无效。')
+  return name
+}
+
+export async function checkProfile() {
+  const name = profileName()
+  const result = await docker(
+    'docker',
+    ['volume', 'ls', '--filter', 'label=ai.nekro.nxt=antigravity', '--format', '{{.Name}}'],
+    { timeout: 8000 },
+  ).catch(() => undefined)
+  if (!result) throw new AcpConfigError('无法连接 Docker，请在服务端启动 Docker 并检查权限。')
+  if (!result.stdout.split(/\r?\n/).includes(name))
+    throw new AcpConfigError(
+      '尚未设置独立账号。请在服务端运行 bash scripts/antigravity.sh prepare 和 bash scripts/antigravity.sh login。',
+    )
+  return name
+}
+
+// The account volume is the only writable persistent mount. Never import a host CLI, HOME or its environment.
+export const launchAntigravity: AcpLaunch = async () => {
+  const profile = await checkProfile()
+  const name = 'nxt-acp-' + randomUUID()
+  const root = await mkdtemp(join(tmpdir(), 'nxt-acp-'))
+  const settings = join(root, 'settings.json')
+  try {
+    await writeFile(settings, JSON.stringify(settingsFor([...toolNames, ...tasks])), { mode: 0o644 })
+    const proc = spawn(
+      'docker',
+      [
+        'run',
+        '--name',
+        name,
+        '--rm',
+        '-i',
+        '--pull=never',
+        '--read-only',
+        '--env=HOME=/profile',
+        '--tmpfs',
+        '/tmp:rw,size=256m',
+        '--cap-drop',
+        'ALL',
+        '--security-opt=no-new-privileges',
+        '--pids-limit',
+        '128',
+        '--mount',
+        'type=volume,src=' + profile + ',dst=/profile',
+        '--mount',
+        'type=bind,src=' + settings + ',dst=/profile/.gemini/antigravity-cli/settings.json,readonly',
+        image,
+        '--process-per-session',
+      ],
+      { stdio: ['pipe', 'pipe', 'ignore'] },
+    )
+    const closed = new Promise<void>((resolve) => proc.once('close', () => resolve()))
+    proc.on('error', () => proc.stdout.destroy())
+    proc.stdin.on('error', () => {})
+    const target = dockerStream(proc)
+    return {
+      target,
+      async close() {
+        proc.stdin.end()
+        const timeout = setTimeout(
+          () => void docker('docker', ['rm', '-f', name], { timeout: 5000 }).catch(() => proc.kill('SIGKILL')),
+          3000,
+        )
+        try {
+          await closed
+        } finally {
+          clearTimeout(timeout)
+          await rm(root, { recursive: true, force: true })
+        }
+      },
+    }
+  } catch (error) {
+    await rm(root, { recursive: true, force: true })
+    throw error
+  }
+}
+
+export function dockerStream(proc: { stdin: Writable; stdout: Readable }) {
+  // The SDK may cancel its reader before Docker closes stdout.
+  let cancelled = false
+  return ndJsonStream(
+    Writable.toWeb(proc.stdin),
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        proc.stdout.on('data', (chunk: Buffer) => {
+          if (!cancelled) controller.enqueue(chunk)
+        })
+        proc.stdout.once('end', () => {
+          if (!cancelled) controller.close()
+        })
+        proc.stdout.once('error', (error) => {
+          if (!cancelled) controller.error(error)
+        })
+      },
+      cancel() {
+        cancelled = true
+      },
+    }),
+  )
+}

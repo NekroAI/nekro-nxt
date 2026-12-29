@@ -3,6 +3,7 @@ import { viewerKeyFromRequest } from './viewer.js'
 import { agentOutboundOrder } from './extension-outbound.js'
 import { expireComposerAssets, uploadComposerAsset, validateComposerAssets } from './channel-composer-assets.js'
 import {
+  ANTIGRAVITY_ENGINE,
   AgentIdSchema,
   AssetIdSchema,
   ChannelIdSchema,
@@ -86,6 +87,19 @@ export function registerWorkspaceRoutes({
   broadcastExtensionsChanged,
   projections,
 }: HostRouteContext): () => void {
+  registerRoute({
+    kind: 'exact',
+    path: HostApiContracts.antigravityOptions.path,
+    handler: async (req, res) => {
+      if (req.method !== 'POST') return writeError(res, 405, 'method-not-allowed', 'Method not allowed.')
+      const input = HostApiContracts.antigravityOptions.parseRequest(await readJsonBody(req))
+      writeJson(
+        res,
+        200,
+        HostApiContracts.antigravityOptions.parseResponse(await runtime.sessions.options(input.model)),
+      )
+    },
+  })
   const handleExtensionActivationRoute = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://localhost')
     const match = /^\/api\/agents\/([^/]+)\/extensions\/([^/]+)\/activation(\/config)?$/.exec(url.pathname)
@@ -419,7 +433,7 @@ export function registerWorkspaceRoutes({
             }
           : parsed.capabilities
       await assertAuxiliaryImageModel(runtime, parsed.imagePolicy)
-      await assertReasoningEffort(runtime, parsed.model)
+      if (parsed.model.provider !== ANTIGRAVITY_ENGINE) await assertReasoningEffort(runtime, parsed.model)
       await assertCompactionPolicy(runtime, parsed.compaction)
       await assertSubConversationModels(runtime, parsed.subConversationModels)
       await assertFallbackModels(runtime, parsed.model, parsed.fallbackModels)
@@ -611,7 +625,8 @@ export function registerWorkspaceRoutes({
             return
           }
           await assertAuxiliaryImageModel(runtime, parsed.imagePolicy)
-          await assertReasoningEffort(runtime, parsed.model)
+          if (parsed.model.provider === ANTIGRAVITY_ENGINE) await runtime.sessions.validate(parsed.model)
+          else await assertReasoningEffort(runtime, parsed.model)
           await assertCompactionPolicy(runtime, parsed.compaction)
           await assertSubConversationModels(runtime, parsed.subConversationModels)
           await assertFallbackModels(runtime, parsed.model, parsed.fallbackModels)
@@ -636,6 +651,8 @@ export function registerWorkspaceRoutes({
               : { fallbackModels: parseFallbackModels(parsed.fallbackModels) }),
             ...(parsed.aliases === undefined ? {} : { aliases: parsed.aliases }),
           })
+          if (revision.model.provider === ANTIGRAVITY_ENGINE || parsed.model.provider === ANTIGRAVITY_ENGINE)
+            runtime.host.setAgentCompatibility(agentId, true)
           writeJson(res, 200, HostApiContracts.reviseAgent.parseResponse({ currentRevisionId: updated.revision.id }))
           return
         }

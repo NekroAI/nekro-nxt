@@ -13,12 +13,13 @@ import { FakeAdapterConnection } from '@nekro-nxt/test-harness'
 import { z } from 'zod'
 import type { AdapterConnectionInteractions } from '@nekro-nxt/adapter-sdk'
 import { channelMemberRelations } from '../../src/channel-member-relations.js'
-import { TrialChannel } from './channel.js'
-import type { TrialPort } from './tools.js'
+import { AcpChannel } from '../../src/antigravity/channel.js'
+import type { AcpPort } from '../../src/antigravity/tools.js'
 import { trialSchedule } from './schedule.js'
-import { defaultModel } from './model.js'
-import { TrialJournal } from './journal.js'
-import { TrialDriver, persona, type Observation } from './driver.js'
+import { defaultModel } from '../../src/antigravity/model.js'
+import { AcpJournal } from '@nekro-nxt/storage-sqlite'
+export const persona = '你是观星社的记录员小星。'
+import { AcpDriver, type Observation } from '../../src/antigravity/driver.js'
 
 // Only this helper allocates disk paths; no product data root or account directory is accepted by the CLI.
 export async function withTrialFiles(run: (directory: string) => Promise<void>) {
@@ -43,7 +44,7 @@ export async function withLab(
     steer?: (channel: ChannelId) => boolean
   } = {},
 ) {
-  let driver: TrialDriver | undefined
+  let driver: AcpDriver | undefined
   const app = client()
     .onNotification('session/update', ({ params }) => driver?.observe(params))
     .onRequest('session/request_permission', () => {
@@ -66,7 +67,7 @@ export async function withLab(
     const root = options.directory ?? (await mkdtemp(join(tmpdir(), 'nxt-trial-assets-')))
     try {
       const repository = new SqliteCoreRepository(database)
-      const journal = new TrialJournal(path('trial.sqlite'), repository)
+      const journal = new AcpJournal(path('trial.sqlite'), repository)
       try {
         const lab = await setup(
           repository,
@@ -76,7 +77,7 @@ export async function withLab(
           'readable' in target ? undefined : options.taskClock,
           options.inboundHooks,
           (port, channel) =>
-            new TrialDriver(
+            new AcpDriver(
               ctx,
               'readable' in target ? 'host.docker.internal' : '127.0.0.1',
               port,
@@ -129,11 +130,11 @@ class TrialAdapter extends FakeAdapterConnection {
 async function setup(
   repository: SqliteCoreRepository,
   assets: AssetService,
-  capabilities: ConstructorParameters<typeof TrialChannel>[3],
+  capabilities: ConstructorParameters<typeof AcpChannel>[3],
   model: AgentModelSelection,
   taskClock: (() => number) | undefined,
   inboundHooks: InboundHookGate | undefined,
-  makeDriver: (port: TrialPort, channel: TrialChannel) => TrialDriver,
+  makeDriver: (port: AcpPort, channel: AcpChannel) => AcpDriver,
 ) {
   const clock = { now: Date.now, nextUlid: monotonicFactory() }
   const core = new CoreService(repository, clock)
@@ -156,7 +157,7 @@ async function setup(
     acceptChannelInbound: () => Promise.reject(new Error('试验只接收合成输入。')),
   })
   await adapter.start()
-  const context = new TrialChannel(repository, channelMemberRelations(core, repository), assets, capabilities)
+  const context = new AcpChannel(repository, channelMemberRelations(core, repository), assets, capabilities)
   const schedule = taskClock
     ? trialSchedule(repository, taskClock, clock.nextUlid, (job) => runtime.fireExtensionJob(job))
     : undefined
@@ -296,7 +297,7 @@ export async function checkGroup({
   return result
 }
 
-async function closeSessions(driver: TrialDriver) {
+async function closeSessions(driver: AcpDriver) {
   const closes = await Promise.allSettled([...driver.sessions.keys()].map((id) => driver.cancelSession(id)))
   const rejected = closes.find((r) => r.status === 'rejected')
   if (rejected) throw new Error('试验会话关闭失败。', { cause: rejected.reason })

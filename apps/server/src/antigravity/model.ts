@@ -1,8 +1,9 @@
 import type { ClientContext, SessionConfigOption } from '@agentclientprotocol/sdk'
 import type { AgentModelSelection } from '@nekro-nxt/core'
 
-export class TrialConfigError extends Error {}
-export const defaultModel = { provider: 'antigravity', model: 'agy-default' }
+import { ANTIGRAVITY_ENGINE } from '@nekro-nxt/contracts'
+export class AcpConfigError extends Error {}
+export const defaultModel = { provider: ANTIGRAVITY_ENGINE, model: 'agy-default' }
 
 export function availableOptions(options: SessionConfigOption[]) {
   return options.flatMap((o) => {
@@ -24,7 +25,8 @@ export async function configureSession(
   initial: SessionConfigOption[],
   selection: AgentModelSelection,
 ) {
-  if (selection.provider !== defaultModel.provider) throw new TrialConfigError('试验会话只能使用 Antigravity 模型。')
+  if (selection.provider !== defaultModel.provider)
+    throw new AcpConfigError('Antigravity 会话只能使用 Antigravity 模型。')
   const settings = [
     ['model', selection.model === defaultModel.model ? undefined : selection.model],
     ['thought_level', selection.reasoningEffort],
@@ -35,14 +37,13 @@ export async function configureSession(
     if (value === undefined) continue
     const option = options.find((o) => o.id === id)
     if (option?.current === value) continue
-    if (!option?.values.includes(value))
-      throw new TrialConfigError('当前会话不支持所选 ' + id + '。请用 acp:trial options 查看可用值。')
+    if (!option?.values.includes(value)) throw new AcpConfigError('当前会话不支持所选 ' + id + '。请刷新模型列表。')
     const changed = await ctx.request('session/set_config_option', { sessionId, configId: id, value })
     options = availableOptions(changed.configOptions)
   }
   for (const [id, value] of settings) {
     if (value !== undefined && !options.some((o) => o.id === id && o.current === value))
-      throw new TrialConfigError('无法确认会话的 ' + id + '，已停止。')
+      throw new AcpConfigError('无法确认会话的 ' + id + '，已停止。')
   }
   return options
 }
