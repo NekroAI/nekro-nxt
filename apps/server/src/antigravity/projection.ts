@@ -2,6 +2,7 @@ import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import type { AgentSessionDriver } from '@nekro-nxt/channel-runtime'
 import type { ChannelDeliveryState, ChannelResponseState } from '../channel-reply-guard.js'
 import {
+  findToolCallDetail,
   projectSessionOccupancy,
   projectChannelRuntime,
   type RuntimeProjectionEvent,
@@ -10,12 +11,12 @@ import {
 type Opening = Parameters<AgentSessionDriver['createSession']>[0]
 type Admission = Parameters<AgentSessionDriver['admit']>[0]
 
-/** One display group per prompt. Only the NXT receipt establishes a delivery. No raw ACP text or inputs. */
+/** One display group per prompt. Only the NXT receipt establishes a delivery. Retain redacted NXT inputs and tool details, never ACP reasoning. */
 export class AcpProjection {
-  private readonly events: RuntimeProjectionEvent[] = []
+  private readonly events: (RuntimeProjectionEvent & { clipped?: boolean })[] = []
   private turn = 0
   private occupancy: ReturnType<typeof projectSessionOccupancy>
-  private readonly calls = new Map<string, { id: string; done: boolean }>()
+  private readonly calls = new Map<string, { id: string; done: boolean; wrapper: boolean }>()
   constructor(private readonly owner: Opening) {}
   begin(input: Admission) {
     const turn = ++this.turn
@@ -45,19 +46,52 @@ export class AcpProjection {
       },
     )
   }
-  // The outer ACP call_mcp_tool can succeed even when a platform rejects delivery.
-  startTool(id: string, name: string) {
+  inputText(messageId: string, text: string) {
+    const index = this.events.findLastIndex((e) => e.type === 'turn/input' && e.messageId === messageId)
+    const e = this.events[index]
+    if (e?.type === 'turn/input') this.events[index] = { ...e, text: text.slice(0, 16001) }
+  }
+  input(messageId: string) {
+    const e = this.events.find((e) => e.type === 'turn/input' && e.messageId === messageId)
+    if (e?.type !== 'turn/input' || !e.text) return
+    return {
+      messageId,
+      available: true,
+      source: e.source,
+      text: e.text.slice(0, 16000),
+      truncated: e.text.length > 16000,
+    }
+  }
+  detail(callId: string) {
+    const detail = findToolCallDetail(this.events, callId)
+    if (!detail) return
+    for (const event of this.events) {
+      if (!event.clipped || !('callId' in event) || event.callId !== callId) continue
+      if (event.type === 'tool/call') detail.inputTruncated = true
+      if (event.type === 'tool/result') detail.resultTruncated = true
+    }
+    return detail
+  }
+  startTool(id: string, name: string, args: string) {
+    // Retain unpaired ACP tools, but once the real MCP call arrives show it just once.
+    const wrapper = [...this.calls.values()].find((call) => call.wrapper && !call.done)
+    if (wrapper) {
+      wrapper.done = true
+      const at = this.events.findLastIndex((event) => event.type === 'tool/call' && event.callId === wrapper.id)
+      if (at >= 0) this.events.splice(at, 1)
+    }
     this.events.push({
       type: 'tool/call',
       turn: this.turn,
       step: 1,
       callId: id,
       name,
-      arguments: '{}',
+      arguments: args.slice(0, 4096),
+      clipped: args.length > 4096,
       at: Date.now(),
     })
   }
-  finishTool(id: string, failed: boolean, deliveryState?: ChannelDeliveryState) {
+  finishTool(id: string, failed: boolean, deliveryState?: ChannelDeliveryState, resultPreview?: string) {
     this.events.push({
       type: 'tool/result',
       turn: this.turn,
@@ -65,6 +99,7 @@ export class AcpProjection {
       callId: id,
       at: Date.now(),
       failed: failed || deliveryState === 'failed',
+      ...(resultPreview ? { resultPreview: resultPreview.slice(0, 4096), clipped: resultPreview.length > 4096 } : {}),
       ...(deliveryState ? { deliveryState } : {}),
     })
   }
@@ -82,9 +117,9 @@ export class AcpProjection {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return
     let call = this.calls.get(update.toolCallId)
     if (!call) {
-      call = { id: `acp-${this.turn}-${this.calls.size + 1}`, done: false }
+      call = { id: `acp-${this.turn}-${this.calls.size + 1}`, done: false, wrapper: update.name === 'call_mcp_tool' }
       this.calls.set(update.toolCallId, call)
-      const name = update.name === 'read_file' || update.name === 'call_mcp_tool' ? update.name : 'acp_tool'
+      const name = update.name === 'read_file' || call.wrapper ? (update.name ?? 'call_mcp_tool') : 'acp_tool'
       this.events.push({
         type: 'tool/call',
         turn: this.turn,
@@ -120,7 +155,15 @@ export class AcpProjection {
         })
     }
     this.events.push(
-      { type: 'turn/end', turn: this.turn, reasonKind, at: Date.now() },
+      {
+        type: 'turn/end',
+        turn: this.turn,
+        reasonKind,
+        at: Date.now(),
+        ...(reasonKind === 'error'
+          ? { errorMessage: 'Antigravity 请求中断，请检查连接和账号额度。执行结果未确认的操作不会自动重发。' }
+          : {}),
+      },
       { type: 'channel/response-state', turn: this.turn, responseState, producedReply },
     )
   }

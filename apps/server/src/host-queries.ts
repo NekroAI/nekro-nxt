@@ -127,12 +127,9 @@ export const assembleChannelToolCall = (runtime: NekroRuntime, channelId: Channe
   const binding = runtime.core.listBindings(channelId)[0]
   if (!binding) return undefined
   const episode = runtime.repository.getActiveEpisode(channelId, binding.agentId)
-  if (
-    episode?.dshSessionId === undefined ||
-    isAcpSession(episode.dshSessionId) ||
-    !runtime.host.tryLiveSession(episode.dshSessionId)
-  )
-    return undefined
+  if (episode?.dshSessionId && isAcpSession(episode.dshSessionId))
+    return runtime.sessions.projection(episode.dshSessionId)?.detail(callId)
+  if (episode?.dshSessionId === undefined || !runtime.host.tryLiveSession(episode.dshSessionId)) return undefined
   return findToolCallDetail(runtime.host.normalizedSessionEvents(episode.dshSessionId), callId)
 }
 
@@ -140,7 +137,8 @@ export const assembleChannelRuntimeInput = (runtime: NekroRuntime, channelId: Ch
   const binding = runtime.core.listBindings(channelId)[0]
   if (!binding) return undefined
   const episode = runtime.repository.getActiveEpisode(channelId, binding.agentId)
-  if (episode?.dshSessionId === undefined || isAcpSession(episode.dshSessionId)) return undefined
+  if (!episode?.dshSessionId) return undefined
+  if (isAcpSession(episode.dshSessionId)) return runtime.sessions.projection(episode.dshSessionId)?.input(messageId)
   return runtime.host.sessionInput(episode.dshSessionId, messageId)
 }
 

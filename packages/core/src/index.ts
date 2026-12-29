@@ -468,6 +468,8 @@ export const AgentCapabilityGrantsSchema = z
     commandNetwork: z.boolean().default(true),
     /** Only administrator-initiated channel turns may send feedback without confirmation. */
     communityFeedbackAuto: z.boolean().default(false),
+    /** Opt in to enabled extensions and individually granted host tools for Antigravity. */
+    acpHostTools: z.boolean().optional(),
     /** Voice messages are transcribed for the agent when they arrive (附加功能 F10). */
     voiceTranscription: z.boolean().default(false),
     /** Looking up the public user documentation on the community site; on unless the user turns it off. */
@@ -916,6 +918,7 @@ const normalizedRevisionPayload = (content: NormalizedAgentRevisionContent): Jso
     ...(content.capabilities.codeRun ? { codeRun: true } : {}),
     ...(content.capabilities.commandNetwork ? {} : { commandNetwork: false }),
     ...(content.capabilities.communityFeedbackAuto ? { communityFeedbackAuto: true } : {}),
+    ...(content.capabilities.acpHostTools ? { acpHostTools: true } : {}),
     ...(content.capabilities.voiceTranscription ? { voiceTranscription: true } : {}),
     ...(content.capabilities.communityDocs ? {} : { communityDocs: false }),
     ...(content.capabilities.extensionAutonomy === 'manual'

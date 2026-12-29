@@ -55,12 +55,23 @@ for (const width of [375, 1440]) {
       await page.getByRole('radiogroup', { name: '运行引擎' }).scrollIntoViewIfNeeded()
       await page.screenshot({ path: '.local/antigravity-' + width + '.png', animations: 'disabled' })
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      const permission = page.getByRole('switch', { name: 'NXT 工具授权' })
+      await expect(permission).toHaveAttribute('aria-checked', 'false')
+      await permission.click()
+      await page.getByRole('dialog').getByRole('button', { name: '允许', exact: true }).click()
+      const files = page.getByRole('switch', { name: '工作区文件' })
+      await files.click()
+      await expect(files).toHaveAttribute('aria-checked', 'true')
+      await permission.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: '.local/acp-parity/tools-' + width + '.png', animations: 'disabled' })
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
       await page.getByRole('button', { name: '创建并开始对话' }).click()
       await expect
         .poll(() => sent)
         .toMatchObject({
           model: { provider: ANTIGRAVITY_ENGINE, model: '星图', reasoningEffort: 'low' },
           displayName: '观星社',
+          capabilities: { acpHostTools: true, fileTools: true, developmentShell: false },
         })
       let revised: unknown
       await page.route('**/api/agents/*/revision', (route) => {

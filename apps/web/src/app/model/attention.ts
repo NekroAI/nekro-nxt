@@ -39,6 +39,8 @@ function hrefOf(item: HostAttentionItem): string {
       return related.taskId ? `/workshop/tasks/${related.taskId}` : '/workshop'
     case 'open-connection':
       return related.connectionId ? `/wiring/connections/${related.connectionId}` : '/wiring'
+    case 'open-antigravity':
+      return '/settings/antigravity'
     case 'open-agent':
       return related.agentId ? `/agents/${related.agentId}` : '/agents'
     case 'open-community-feedback':

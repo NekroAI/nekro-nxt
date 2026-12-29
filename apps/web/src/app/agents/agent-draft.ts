@@ -139,6 +139,7 @@ const CAPABILITY_KEYS = [
   'codeRun',
   'commandNetwork',
   'communityFeedbackAuto',
+  'acpHostTools',
   'voiceTranscription',
   'communityDocs',
 ] as const satisfies readonly (keyof Capabilities)[]
@@ -182,7 +183,7 @@ export const capabilityPatch = (base: AgentDraft, draft: AgentDraft): Partial<Ca
     extensionConfigRequesters?: Capabilities['extensionConfigRequesters']
   } = {}
   for (const key of CAPABILITY_KEYS) {
-    if (draft.capabilities[key] !== base.capabilities[key]) patch[key] = draft.capabilities[key]
+    if (draft.capabilities[key] !== base.capabilities[key]) patch[key] = draft.capabilities[key] ?? false
   }
   if (!sameGrants(base.capabilities.commandAccounts, draft.capabilities.commandAccounts)) {
     patch.commandAccounts = draft.capabilities.commandAccounts
@@ -225,6 +226,7 @@ export const draftChanges = (base: AgentDraft, draft: AgentDraft): readonly stri
   if ('commandNetwork' in patch) changes.push('命令联网')
   if ('commandAccounts' in patch) changes.push('关联账号')
   if ('communityFeedbackAuto' in patch) changes.push('免确认提交反馈')
+  if ('acpHostTools' in patch) changes.push('Antigravity 工具授权')
   if ('voiceTranscription' in patch) changes.push('语音消息转文字')
   if ('extensionAutonomy' in patch) changes.push('扩展自主权')
   if ('extensionRequesters' in patch) changes.push('谁可以让它做扩展')

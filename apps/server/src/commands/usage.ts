@@ -9,7 +9,7 @@ export interface CommandEngine {
   occupancy(id: string): ChannelRuntimeOccupancy | undefined
   compacting(id: ChannelId): boolean
 }
-function selection(repo: SqliteCoreRepository, id: ChannelId, host?: CommandEngine) {
+export function selection(repo: SqliteCoreRepository, id: ChannelId, host?: CommandEngine) {
   const binding = repo.getBinding(id)
   if (!binding) return
   const episode = repo.getActiveEpisode(id, binding.agentId)

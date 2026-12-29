@@ -25,7 +25,7 @@ const quota = JSON.stringify({
   },
   response: 'private',
 })
-function fixture() {
+function fixture(fraction = 0.25) {
   let logged = false
   const stop = vi.fn(async () => {})
   const submit = vi.fn((code: string) => {
@@ -47,7 +47,12 @@ function fixture() {
           ? new Promise<never>(() => {})
           : Promise.resolve({
               ok,
-              stdout: command === 'usage' ? quota : logged ? 'Signed in as ' + account + ' (Google OAuth).' : '',
+              stdout:
+                command === 'usage'
+                  ? quota.replace('0.25', String(fraction))
+                  : logged
+                    ? 'Signed in as ' + account + ' (Google OAuth).'
+                    : '',
               stderr: ok ? '' : 'Error: not signed in',
             }),
     })
@@ -128,5 +133,46 @@ it('shares quota reads for sixty seconds, refreshes manually and clears the cach
   expect((await service.quota())?.stale).toBe(true)
   await service.request({ action: 'logout', account })
   expect(await service.quota()).toBeUndefined()
+  await service.dispose()
+})
+
+it.each([
+  [0, 'empty'],
+  [0.1, 'low'],
+  [0.5, undefined],
+] as const)('surfaces shared quota %s without exposing an identity', async (fraction, code) => {
+  const { service, start } = fixture(fraction)
+  await service.request({ action: 'finish', id: await start(), code: 'example' })
+  await service.quota()
+  expect(service.alert()?.code).toBe(code)
+  expect(service.alert()?.detail ?? '').not.toContain(account)
+  await service.request({ action: 'logout', account })
+  expect(service.alert()?.code).toBe('login')
+  await service.dispose()
+})
+
+it('checks an active account at most every five minutes and publishes changes without polling', async () => {
+  vi.useFakeTimers()
+  const { service, start, reads } = fixture(0.08)
+  await service.request({ action: 'finish', id: await start(), code: 'example' })
+  const changed = vi.fn()
+  const unsubscribe = service.subscribe(changed)
+  service.checkAfterTurn()
+  service.checkAfterTurn()
+  await expect(service.request({ action: 'status' })).resolves.toMatchObject({ state: 'signed-in' })
+  expect(reads).toHaveBeenCalledTimes(1)
+  expect(changed).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(299999)
+  service.checkAfterTurn()
+  expect(reads).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(600000)
+  expect(reads).toHaveBeenCalledTimes(1)
+  service.checkAfterTurn()
+  await service.request({ action: 'status' })
+  expect(reads).toHaveBeenCalledTimes(2)
+  expect(changed).toHaveBeenCalledTimes(1)
+  unsubscribe()
+  await service.request({ action: 'logout', account })
+  expect(changed).toHaveBeenCalledTimes(1)
   await service.dispose()
 })

@@ -137,6 +137,8 @@ import * as FsTool from '@deepseek-ai/dsh-tool-fs'
 import * as PwshTool from '@deepseek-ai/dsh-tool-pwsh'
 import * as SkillTool from '@deepseek-ai/dsh-tool-skill'
 import * as ToolWeb from '@deepseek-ai/dsh-tool-web'
+import SessionProjections from '@deepseek-ai/dsh-session-projection'
+import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { defineTool, ToolArgsError, ToolRuntime } from '@deepseek-ai/dsh-tools'
 import WebRuntime from '@deepseek-ai/dsh-web'
 import {
@@ -3399,6 +3401,11 @@ const resolveAgentWorkspace = (workspaceRoot: string, agentId: AgentRevisionReco
   return path.join(workspaceRoot, agentId)
 }
 
+const credentialPathsOf = (options: DshHostRuntimeOptions) => [
+  ...(options.credentialPaths ?? []),
+  ...(options.llmCredentialPath === undefined ? [] : [options.llmCredentialPath]),
+]
+
 /** Owns the minimal production DSH Host roster and adapts it to Channel Runtime. */
 export class DshHostRuntime implements AgentSessionDriver {
   readonly #logs: HostLogSink | undefined
@@ -3449,6 +3456,7 @@ export class DshHostRuntime implements AgentSessionDriver {
   readonly #dshPluginLifecycle: DshPluginLifecycleCoordinator | undefined
   readonly #authoring: DshHostRuntimeOptions['authoring']
   readonly #channelReplyGuard: ChannelReplyGuardController
+  readonly #protectedPaths: readonly string[]
   readonly #secrets: SecretRegistry
   #disposed = false
   #disposePromise: Promise<void> | undefined
@@ -3483,6 +3491,7 @@ export class DshHostRuntime implements AgentSessionDriver {
   ) {
     this.#context = context
     this.#secrets = options.secrets ?? new SecretRegistry()
+    this.#protectedPaths = credentialPathsOf(options)
     this.#subConversationStore = options.subConversations?.store ?? memorySubConversationStore()
     this.#sessionsRoot = path.join(path.dirname(options.sessionDatabasePath), 'dsh', 'sessions')
     this.#subConversations = new SubConversationManager({
@@ -3970,10 +3979,7 @@ export class DshHostRuntime implements AgentSessionDriver {
       // After the spill policy and the dispatch wrappers, so the ordering documented on the mount holds.
       mountCredentialRedaction(context, {
         secrets,
-        protectedPaths: [
-          ...(options.credentialPaths ?? []),
-          ...(options.llmCredentialPath === undefined ? [] : [options.llmCredentialPath]),
-        ],
+        protectedPaths: credentialPathsOf(options),
       })
       // A command the sandbox stopped gets a plain explanation for the agent; a sandbox that cannot start at all is
       // also logged for the administrator, at most every ten minutes (#96).
@@ -4380,6 +4386,86 @@ export class DshHostRuntime implements AgentSessionDriver {
       return this.#modelSettings.testLlmProvider({ provider: input.provider, model: input.model })
     }
     return this.#modelSettings.testLlmProvider(input)
+  }
+
+  /** A tool-only scope with no DSH agent, model, inbox or communication tools. */
+  async mountAcpTools(input: Parameters<AgentSessionDriver['createSession']>[0], idle: () => Promise<void>) {
+    this.#assertActive()
+    const revision = this.#resolveAgentRevision(input.agentRevisionId)
+    if (!revision || revision.agentId !== input.agentId || revision.model.provider !== ANTIGRAVITY_ENGINE)
+      throw new Error('无法确认工具所属的智能体。')
+    const sessionId = 'acp-' + input.episodeId
+    const ctx = new Context()
+    const caps = revision.capabilities
+    const workspace =
+      caps.acpHostTools && caps.fileTools && this.#developmentWorkspaceRoot
+        ? resolveAgentWorkspace(this.#developmentWorkspaceRoot, revision.agentId)
+        : undefined
+    const record = this.#sessions.register({
+      sessionId,
+      revision,
+      channelId: input.channelId,
+      episodeId: input.episodeId,
+    })
+    const close = async () => {
+      try {
+        await ctx.fiber.dispose()
+      } finally {
+        this.#sessions.remove(sessionId, record)
+      }
+    }
+    try {
+      await ctx.plugin(SystemPrompt, { personaPrefix: '', includeHarnessIdentity: false })
+      await ctx.plugin(ToolRuntime, { mode: 'native' })
+      await ctx.plugin(SessionProjections)
+      mountCredentialRedaction(ctx, { secrets: this.#secrets, protectedPaths: this.#protectedPaths })
+      ctx.tools.register(assetCreateTool(input.channelId, this.#assets, this.#assetService, { workspace }))
+      ctx.tools.register(assetInspectTool(input.channelId, this.#assets))
+      if (this.#assets.revokeUnusedAgentAsset) ctx.tools.register(assetDeleteTool(input.channelId, this.#assets))
+      ctx.tools.register(channelContextTool(input.episodeId, input.channelId, this.#history, this.#members))
+      ctx.tools.register(productVersionTool(this.#releaseId))
+      if (caps.acpHostTools) {
+        if (caps.webSearch) {
+          ctx.provide('web', this.#context.web)
+          await mountWebCapabilities(ctx, revision)
+        }
+        if (caps.communityDocs && this.#communityDocs) {
+          for (const tool of communityDocsTools(this.#communityDocs)) ctx.tools.register(tool)
+        }
+        if (this.#speech && caps.voiceTranscription)
+          ctx.tools.register(audioTranscribeTool(input.channelId, this.#assets, this.#assetService, this.#speech))
+        if (workspace) {
+          await mkdir(workspace, { recursive: true, mode: 0o700 })
+          await mountDevelopmentCapabilities(
+            ctx,
+            { fileTools: true, developmentShell: caps.developmentShell, unrestrictedFileAccess: false },
+            workspace,
+            { ...this.#commandConfinementBase(), network: caps.commandNetwork },
+            () => this.#commandEnvironmentOf(revision),
+            () => this.#gitBashReady(),
+          )
+          ctx.tools.register(assetSaveToWorkspaceTool(input.channelId, this.#assets, this.#assetService, workspace))
+        }
+        record.toolContext = ctx
+        record.toolIdle = idle
+        await this.#extensionMounts.mountIntoSession(revision.agentId, sessionId, ctx)
+      }
+      const schemas = () => ctx.tools.schemas()
+      return {
+        close,
+        schemas,
+        run: async (name: string, args: Record<string, unknown>, id: string, signal: AbortSignal) => {
+          if (!schemas().some((tool) => tool.name === name)) throw new Error('当前会话没有这个工具。')
+          const result = await ctx.tools.execute({ name, arguments: args, callId: ToolCallId(id), signal })
+          const text = result.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
+          if (result.isError) throw new Error('工具执行失败。')
+          return text.length > 32000 ? text.slice(0, 32000) + '…（结果已截断）' : text || '已完成。'
+        },
+      }
+    } catch (error) {
+      await close()
+      throw error
+    }
   }
 
   async createSession(input: Parameters<AgentSessionDriver['createSession']>[0]): Promise<string> {
@@ -6630,8 +6716,13 @@ export class DshHostRuntime implements AgentSessionDriver {
     return this.#dynamic.loadNekroNxtExtensionSkill(dshSessionId)
   }
 
-  waitUntilSafe(agentId: AgentRevisionRecord['agentId']): Promise<void> {
-    return this.#dynamic.waitUntilSafe(agentId)
+  async waitUntilSafe(agentId: AgentRevisionRecord['agentId']): Promise<void> {
+    await Promise.all([
+      this.#dynamic.waitUntilSafe(agentId),
+      ...[...this.#sessions.records()]
+        .filter((record) => record.revision.agentId === agentId)
+        .map((record) => record.toolIdle?.()),
+    ])
   }
 
   episodesRunningDynamicCandidates(agentId: AgentRevisionRecord['agentId']): readonly EpisodeId[] {

@@ -172,12 +172,23 @@ describe('unified commands', () => {
         ],
       }),
     )
-    const f = await setup(false, true, undefined, undefined, {
-      quota,
-      fallback: () => undefined,
-      occupancy: () => undefined,
-      compacting: () => false,
-    })
+    const override = vi.fn()
+    const f = await setup(
+      false,
+      true,
+      undefined,
+      {
+        contextWindowOf: () => Promise.resolve(undefined),
+        compactionThresholdOverride: () => undefined,
+        setCompactionThresholdOverride: override,
+      },
+      {
+        quota,
+        fallback: () => undefined,
+        occupancy: () => undefined,
+        compacting: () => false,
+      },
+    )
     await f.inbound('/usage')
     await f.commands.idle()
     expect(quota).not.toHaveBeenCalled()
@@ -193,6 +204,9 @@ describe('unified commands', () => {
     await f.inbound('/status')
     await f.commands.idle()
     expect(JSON.stringify(f.adapter.deliveries.at(-1))).toContain('Antigravity')
+    await f.inbound('/threshold 30%')
+    expect(JSON.stringify(f.adapter.deliveries.at(-1))).toContain('自行管理上下文')
+    expect(override).not.toHaveBeenCalled()
     expect(f.createSession).not.toHaveBeenCalled()
   })
   it('reports unsupported quota without starting a conversation', async () => {

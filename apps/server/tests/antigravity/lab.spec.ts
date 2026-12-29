@@ -48,6 +48,7 @@ function fixture(script?: Script) {
   const initialDone = checkpoint()
   const steered = new Set<string>()
   const cancelled = new Set<string>()
+  let sessionSequence = 0
   const remote = agent()
     .onRequest('initialize', () => ({
       protocolVersion: 1,
@@ -65,7 +66,7 @@ function fixture(script?: Script) {
         expect(params._meta).toEqual({
           antigravity: { systemPrompt: { append: communicationPolicy + '\n' + persona } },
         })
-      const sessionId = 'test-' + endpoints.size
+      const sessionId = 'test-' + sessionSequence++
       endpoints.set(sessionId, mcp)
       return { sessionId }
     })
@@ -301,7 +302,7 @@ it('distinguishes account verification from missing login without returning acco
 })
 
 it('never mounts the host HOME, project or local agy and runs the empty probe offline', () => {
-  expect(trialSettings.permissions.allow).toHaveLength(8)
+  expect(trialSettings.permissions.allow).toHaveLength(11)
   expect(trialSettings.permissions.allow).toEqual(
     expect.arrayContaining(['mcp(nekro_nxt/send_channel_message)', 'mcp(nekro_nxt/finish_channel_turn)']),
   )
@@ -482,7 +483,7 @@ it('keeps a later required admission separate once the first reply has been sent
   )
 })
 
-it('rejects unavailable remote sessions without silently replacing them or replaying input', async () => {
+it('replaces an explicitly missing remote without replaying input and records recovery', async () => {
   const { remote, prompts, endpoints } = fixture()
   await withTrialFiles(async (directory) => {
     await withLab(
@@ -493,10 +494,15 @@ it('rejects unavailable remote sessions without silently replacing them or repla
       { directory },
     )
     endpoints.clear()
-    await expect(
-      withLab(remote, () => Promise.reject(new Error('unexpected recovery')), { directory }),
-    ).rejects.toMatchObject({ code: -32002 })
-    expect(endpoints.size).toBe(0)
+    await withLab(
+      remote,
+      async ({ driver }) => {
+        expect([...driver.sessions.values()].some((s) => s.recovered)).toBe(true)
+        await Promise.resolve()
+      },
+      { directory },
+    )
+    expect(endpoints.size).toBe(1)
     expect(prompts).toHaveLength(1)
   })
 })
@@ -638,8 +644,12 @@ it('reuses the channel interaction policies and carries notes, quote content and
 
 it('embeds only authorized media once per input and keeps a text reference when the picture budget is zero', async () => {
   const seen: ContentBlock[][] = []
+  let historyId = ''
+  const inspected: boolean[] = []
   const { remote } = fixture(async (endpoint, _text, blocks) => {
     seen.push(blocks)
+    const view = await invoke(endpoint, 'asset_inspect_image', { assetId: historyId })
+    inspected.push(!view.isError && view.content.some((part) => part.type === 'image'))
     await invoke(endpoint, 'finish_channel_turn', {})
   })
   await withLab(remote, async ({ first, second, receive, driver, assets, repository }) => {
@@ -652,6 +662,7 @@ it('embeds only authorized media once per input and keeps a text reference when 
       assetService: assets,
       bytes: data,
     })
+    historyId = assetId
     const audioData = encodeSpeechWav(new Int16Array(1600))
     const audio = await createChannelAssetFromBytes({
       channelId: first,
@@ -674,6 +685,8 @@ it('embeds only authorized media once per input and keeps a text reference when 
     expect(seen[1]).toHaveLength(1)
     expect(seen[1]?.[0]).toHaveProperty('text', expect.stringContaining(assetId))
     expect(repository.canAccessAsset(assetId, second)).toBe(false)
+    await driver.whenIdle(await receive(second, '查阅图片'))
+    expect(inspected).toEqual([true, true, false])
     expect(JSON.stringify(driver.snapshot('acp-' + driver.turns[0]!.episodeId))).not.toContain(data.toString('base64'))
   })
 })

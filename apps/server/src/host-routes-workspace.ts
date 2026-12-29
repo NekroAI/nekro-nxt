@@ -698,6 +698,7 @@ export function registerWorkspaceRoutes({
             : { communityFeedbackAuto: parsed.communityFeedbackAuto }),
           ...(parsed.codeRun === undefined ? {} : { codeRun: parsed.codeRun }),
           ...(parsed.commandNetwork === undefined ? {} : { commandNetwork: parsed.commandNetwork }),
+          ...(parsed.acpHostTools === undefined ? {} : { acpHostTools: parsed.acpHostTools }),
           ...(parsed.voiceTranscription === undefined ? {} : { voiceTranscription: parsed.voiceTranscription }),
           ...(parsed.communityDocs === undefined ? {} : { communityDocs: parsed.communityDocs }),
           ...(parsed.extensionAutonomy === undefined ? {} : { extensionAutonomy: parsed.extensionAutonomy }),

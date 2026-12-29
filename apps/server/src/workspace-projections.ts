@@ -126,6 +126,7 @@ export class WorkspaceProjections {
   #attentionDirty = false
   #logFailureAt: number | undefined
   readonly #safetyTimer: ReturnType<typeof setInterval>
+  readonly #unsubscribeAccount: () => void
   readonly #unsubscribeFeedback: () => void
   readonly #unsubscribeSync: () => void
   #disposed = false
@@ -134,6 +135,7 @@ export class WorkspaceProjections {
     this.#runtime = runtime
     this.#broadcast = broadcast
     this.#now = now
+    this.#unsubscribeAccount = runtime.sessions.subscribeAccount(() => this.scheduleAttentionCheck())
     this.#unsubscribeFeedback = runtime.feedback.subscribe(() => this.scheduleAttentionCheck())
     this.#unsubscribeSync = runtime.communitySync.subscribe(() => this.scheduleAttentionCheck())
     this.#safetyTimer = setInterval(() => this.scheduleAttentionCheck(), ATTENTION_SAFETY_INTERVAL_MS)
@@ -142,6 +144,7 @@ export class WorkspaceProjections {
 
   dispose(): void {
     this.#disposed = true
+    this.#unsubscribeAccount()
     this.#unsubscribeFeedback()
     this.#unsubscribeSync()
     clearInterval(this.#safetyTimer)
@@ -469,6 +472,20 @@ export class WorkspaceProjections {
   async #collectAttention(): Promise<AttentionItem[]> {
     const runtime = this.#runtime
     const items: AttentionItem[] = []
+    const alert = runtime.sessions.accountAlert()
+    if (alert && runtime.core.listAgents().some((agent) => agent.revision.model.provider === ANTIGRAVITY_ENGINE)) {
+      items.push({
+        id: 'antigravity:' + alert.code + ':' + alert.at,
+        kind: 'antigravity-account',
+        severity: alert.critical ? 'critical' : 'warning',
+        subject: { kind: 'engine', id: 'antigravity' },
+        related: {},
+        title: 'Antigravity 账号',
+        detail: alert.detail,
+        action: { kind: 'open-antigravity', label: '查看账号' },
+        occurredAt: alert.at,
+      })
+    }
     const now = this.#now()
     if (runtime.logs) {
       const status = runtime.logs.currentStatus()
@@ -584,6 +601,22 @@ export class WorkspaceProjections {
         const binding = runtime.core.listBindings(channel.id)[0]
         if (binding === undefined) continue
         const projection = assembleChannelRuntime(runtime, channel.id, { binding })
+        const notice = projection.episodeId && runtime.sessions.sessionNotice('acp-' + projection.episodeId)
+        if (notice)
+          items.push({
+            id: 'acp-recovery:' + projection.episodeId + ':' + notice.count + ':' + notice.recovered,
+            kind: 'turn-failed',
+            severity: 'warning',
+            subject: { kind: 'channel', id: channel.id },
+            related: { channelId: channel.id, agentId: binding.agentId },
+            title: channelDisplayName(runtime, channel.id),
+            detail: [
+              notice.recovered ? '原 Antigravity 会话已失效，已新建会话，之前的消息可在频道历史中查看。' : '',
+              notice.count ? '有 ' + notice.count + ' 条请求的执行结果未确认，未自动重发，请先核对频道记录。' : '',
+            ].join(''),
+            action: { kind: 'open-channel', label: '核对消息' },
+            occurredAt: now,
+          })
         const latest = projection.turns.at(-1)
         if (projection.episodeId === undefined || latest === undefined) continue
         const failed = latest.state === 'error' || latest.state === 'max-tokens' || latest.state === 'interrupted'

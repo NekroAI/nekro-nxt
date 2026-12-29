@@ -107,15 +107,18 @@ export function AgentCreate() {
         capabilities: engine.acp
           ? {
               ...draft.capabilities,
-              webSearch: false,
+              webSearch: !!draft.capabilities.acpHostTools && draft.capabilities.webSearch,
               subagents: false,
-              communityDocs: false,
+              communityDocs: !!draft.capabilities.acpHostTools && draft.capabilities.communityDocs,
               dynamicCreation: false,
-              developmentShell: false,
-              fileTools: false,
+              developmentShell: !!draft.capabilities.acpHostTools && draft.capabilities.developmentShell,
+              fileTools: !!draft.capabilities.acpHostTools && draft.capabilities.fileTools,
               unrestrictedFileAccess: false,
               codeRun: false,
-              commandAccounts: [],
+              commandAccounts:
+                draft.capabilities.acpHostTools && draft.capabilities.developmentShell
+                  ? draft.capabilities.commandAccounts
+                  : [],
             }
           : draft.capabilities,
         imagePolicy: withImageRestore(

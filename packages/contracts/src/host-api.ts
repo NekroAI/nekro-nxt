@@ -393,6 +393,8 @@ const AgentCapabilitiesSchema = z
     /** Network for commands; absent in older clients means on. */
     commandNetwork: z.boolean().default(true),
     communityFeedbackAuto: z.boolean().default(false),
+    /** Antigravity may invoke enabled extensions and individually granted host tools. */
+    acpHostTools: z.boolean().optional(),
     /** Voice messages reach the agent with a transcript (附加功能 F10). */
     voiceTranscription: z.boolean().default(false),
     /** Looking up the community site's user documentation; absent in older clients means on. */
@@ -1664,6 +1666,7 @@ export const AttentionItemSchema = z
       'turn-failed',
       'authoring-approval',
       'connection-unhealthy',
+      'antigravity-account',
       'agent-model-unavailable',
       'agent-vision-unavailable',
       'logs-unavailable',
@@ -1679,6 +1682,7 @@ export const AttentionItemSchema = z
           'authoring-task',
           'connection',
           'agent',
+          'engine',
           'logs',
           'community-feedback',
           'extension-update',
@@ -1704,6 +1708,7 @@ export const AttentionItemSchema = z
           'resolve-delivery',
           'open-authoring-task',
           'open-connection',
+          'open-antigravity',
           'open-agent',
           'open-logs',
           'open-community-feedback',

@@ -17,6 +17,7 @@ import { launchAntigravity, type AcpLaunch } from './transport.js'
 
 type Opening = Parameters<AgentSessionDriver['createSession']>[0]
 type Peer = {
+  key: string
   driver: AcpDriver
   connection: ClientConnection
   close: () => Promise<void>
@@ -38,8 +39,10 @@ export class SessionRouter implements AgentSessionDriver {
   private readonly account = new AntigravityAccount()
   private changingAccount = false
   private opening = 0
-  private peer: Peer | undefined
-  private starting: Promise<Peer> | undefined
+  // Each live Episode has its own ACP transport and timeout domain. Model probes never share a conversation.
+  private readonly peers = new Map<string, Peer>()
+  private readonly starting = new Map<string, Promise<Peer>>()
+  private readonly retiring = new Map<string, Promise<void>>()
   private journal: AcpJournal | undefined
   private readonly owners = new Map<string, Opening>()
   private readonly listeners = new Set<(channel: ChannelId) => void>()
@@ -81,8 +84,11 @@ export class SessionRouter implements AgentSessionDriver {
     }
   }
 
-  private async start(): Promise<Peer> {
-    if (this.peer) await this.stop(this.peer)
+  private async start(key: string): Promise<Peer> {
+    const old = this.peers.get(key)
+    if (old) await this.stop(old)
+    await this.retiring.get(key)
+    if (this.disposed || this.changingAccount) throw new AcpConfigError('服务正在切换。')
     const transport = await this.launch()
     let driver: AcpDriver | undefined
     const app = client()
@@ -126,21 +132,42 @@ export class SessionRouter implements AgentSessionDriver {
         () => true,
         this.changed,
         () => connection.close(),
+        (error) => {
+          if (error instanceof RequestError && error.code === -32000)
+            this.account.warn('login', '独立账号需要重新登录。')
+          else if (this.launch === launchAntigravity) this.account.checkAfterTurn()
+        },
       )
       const peer = {
+        key,
         driver,
         connection,
         close: transport.close,
         image: !!capabilities.promptCapabilities?.image,
         audio: !!capabilities.promptCapabilities?.audio,
       }
-      this.peer = peer
+      this.peers.set(key, peer)
       return peer
     } catch (error) {
       connection.close()
       await transport.close()
       throw error
     }
+  }
+
+  subscribeAccount(listener: () => void) {
+    return this.account.subscribe(listener)
+  }
+  accountAlert() {
+    return this.account.alert()
+  }
+  sessionNotice(id: string) {
+    const driver = this.current(id)
+    const session = driver?.sessions.get(id)
+    if (!driver || !session) return
+    const count = driver.uncertainCount(id)
+    if (!count && !session.recovered) return
+    return { count, recovered: !!session.recovered }
   }
 
   quota() {
@@ -150,33 +177,37 @@ export class SessionRouter implements AgentSessionDriver {
     if (this.disposed || this.changingAccount) throw new AcpConfigError('账号操作尚未结束，请稍后重试。')
     if (input.action === 'status' || input.action === 'usage' || input.action === 'cancel')
       return this.account.request(input)
-    const peer = this.peer
     if (
-      this.starting ||
+      this.starting.size ||
+      this.retiring.size ||
       this.runningChecks.size ||
       this.opening ||
-      (peer && [...peer.driver.sessions.values()].some((s) => !!s.draining || !!s.active))
+      [...this.peers.values()].some((peer) =>
+        [...peer.driver.sessions.values()].some((s) => !!s.draining || !!s.active),
+      )
     ) {
       throw new AcpConfigError('Antigravity 正在工作，请等当前任务结束再试。')
     }
     this.changingAccount = true
     try {
       return await this.account.request(input, async () => {
-        if (peer) await this.stop(peer)
+        await Promise.all([...this.peers.values()].map((peer) => this.stop(peer)))
       })
     } finally {
       this.changingAccount = false
     }
   }
 
-  private async ready() {
+  private async ready(key = 'catalog') {
     if (this.changingAccount) throw new AcpConfigError('正在更新 Antigravity 账号，请稍后重试。')
     if (this.disposed) throw new Error('服务已停止。')
-    if (this.peer && !this.peer.connection.signal.aborted) return this.peer
-    this.starting ??= this.start().finally(() => {
-      this.starting = undefined
-    })
-    return this.starting
+    const peer = this.peers.get(key)
+    if (peer && !peer.connection.signal.aborted) return peer
+    const existing = this.starting.get(key)
+    if (existing) return existing
+    const job = this.start(key).finally(() => this.starting.delete(key))
+    this.starting.set(key, job)
+    return job
   }
 
   options(model?: string) {
@@ -185,7 +216,10 @@ export class SessionRouter implements AgentSessionDriver {
     if (existing) return existing
     const task = this.inspect(key)
       .catch((error: unknown) => {
-        if (error instanceof RequestError && error.code === -32000 && !this.owners.size) this.peer?.connection.close()
+        if (error instanceof RequestError && error.code === -32000) {
+          this.account.warn('login', '独立账号需要重新登录。')
+          this.peers.get('catalog')?.connection.close()
+        }
         throw new AcpConfigError(message(error))
       })
       .finally(() => this.runningChecks.delete(key))
@@ -237,12 +271,16 @@ export class SessionRouter implements AgentSessionDriver {
   }
   private async open(input: Opening) {
     this.opening++
+    const key = 'acp-' + input.episodeId
     try {
-      const { driver, connection } = await this.ready()
+      const { driver, connection } = await this.ready(key)
       const id = await this.limited(connection, driver.createSession(input))
       this.owners.set(id, input)
       return id
     } catch (error) {
+      if (error instanceof RequestError && error.code === -32000) this.account.warn('login', '独立账号需要重新登录。')
+      const peer = this.peers.get(key)
+      if (peer && !peer.driver.sessions.size) await this.stop(peer).catch(() => undefined)
       throw new SessionModelUnavailableError(message(error))
     } finally {
       this.opening--
@@ -256,7 +294,7 @@ export class SessionRouter implements AgentSessionDriver {
   private async ensure(id: string) {
     const owner = this.owners.get(id)
     if (!owner) throw new Error('Antigravity 会话已关闭。')
-    const peer = await this.ready()
+    const peer = await this.ready(id)
     const existing = peer.driver.sessions.get(id)
     if (existing?.failed && !(existing.failed instanceof AcpReplyError)) {
       // Retire the failed session's bridge. Only a new admission may reopen it, never a transport retry.
@@ -266,10 +304,14 @@ export class SessionRouter implements AgentSessionDriver {
     return peer.driver
   }
   private current(id: string) {
-    return this.peer?.driver.sessions.has(id) ? this.peer.driver : undefined
+    const driver = this.peers.get(id)?.driver
+    return driver?.sessions.has(id) ? driver : undefined
   }
   imageDiagnostics(input: Opening['agentId'], model: AgentModelSelection): AgentImageDiagnostics {
-    const image = this.peer?.image === true && !this.peer.connection.signal.aborted
+    const image = [...this.peers.values()].some(
+      (p) =>
+        p.image && !p.connection.signal.aborted && (p.key === 'catalog' || this.owners.get(p.key)?.agentId === input),
+    )
     return {
       route: image ? { mode: 'direct', provider: model.provider, model: model.model } : { mode: 'unavailable' },
       activeSessions: [...this.owners.values()].filter((owner) => owner.agentId === input).length,
@@ -277,6 +319,9 @@ export class SessionRouter implements AgentSessionDriver {
       duplicateImagesSkipped: 0,
       blockers: image ? [] : ['当前 Antigravity 会话未提供图片输入。'],
     }
+  }
+  projection(id: string) {
+    return this.current(id)?.sessions.get(id)?.projection
   }
   snapshot(id: string) {
     return this.current(id)?.snapshot(id)
@@ -346,26 +391,32 @@ export class SessionRouter implements AgentSessionDriver {
       return { ...result, summary: this.port.secrets?.redact(result.summary) ?? result.summary }
     }
     if (!sourceAcp) return this.dsh.createHandoffSummary(input)
-    if (!this.peer) throw new Error('原会话暂时不可用。')
-    return this.peer.driver.createHandoffSummary(input)
+    // Manual compaction already retired the old bridge.
+    const channel = new AcpChannel(this.repository, this.members, this.assets, {})
+    const result = channel.handoff(input, this.journal?.queuedEvents(input.episode.id) ?? new Set())
+    return { ...result, summary: this.port.secrets?.redact(result.summary) ?? result.summary }
   }
   async interruptTurn(id: string, reason: string) {
     if (!isAcpSession(id)) return this.dsh.interruptTurn(id, reason)
-    const peer = this.peer
+    const peer = this.peers.get(id)
     if (!peer?.driver.sessions.has(id)) return { interrupted: false, retainedPending: 0 }
     return this.limited(peer.connection, peer.driver.interruptTurn(id), 12000)
   }
   async cancelSession(id: string, reason: Parameters<AgentSessionDriver['cancelSession']>[1]) {
     if (!isAcpSession(id)) return this.dsh.cancelSession(id, reason)
     this.owners.delete(id)
-    const peer = this.peer
-    if (peer)
-      await this.limited(peer.connection, peer.driver.cancelSession(id), 12000).catch((error) => {
-        if (!peer.connection.signal.aborted) throw error
-      })
+    const peer = this.peers.get(id)
+    if (peer) await this.stop(peer)
   }
-  private async stop(peer: Peer) {
-    if (this.peer === peer) this.peer = undefined
+  private stop(peer: Peer) {
+    const key = peer.key
+    if (this.peers.get(key) !== peer) return this.retiring.get(key) ?? Promise.resolve()
+    this.peers.delete(key)
+    const job = this.shutdown(peer).finally(() => this.retiring.delete(key))
+    this.retiring.set(key, job)
+    return job
+  }
+  private async shutdown(peer: Peer) {
     try {
       await this.limited(
         peer.connection,
@@ -387,10 +438,10 @@ export class SessionRouter implements AgentSessionDriver {
     clearTimeout(this.timer)
     this.listeners.clear()
     await this.account.dispose()
-    await this.starting?.catch(() => undefined)
+    await Promise.allSettled(this.starting.values())
     await Promise.allSettled(this.runningChecks.values())
     try {
-      if (this.peer) await this.stop(this.peer)
+      await Promise.allSettled([...this.retiring.values(), ...[...this.peers.values()].map((peer) => this.stop(peer))])
     } finally {
       this.journal?.close()
     }

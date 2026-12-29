@@ -1610,6 +1610,7 @@ export class NekroRuntime {
           nudgeChannelMember: (input) => channels.nudgeChannelMember(input),
           secrets,
           schedule: { tasks: scheduledTasks, now },
+          mountTools: (opening, idle) => host.mountAcpTools(opening, idle),
         },
         options.launchAntigravity,
       )

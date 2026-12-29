@@ -1,11 +1,13 @@
 import { mkdtemp, rm } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agent, type McpServerHttp } from '@agentclientprotocol/sdk'
+import { materializeImportedRevision } from '@nekro-nxt/extension-format'
+import { agent, RequestError, type McpServerHttp } from '@agentclientprotocol/sdk'
 import { Context } from '@deepseek-ai/cordis'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { ANTIGRAVITY_ENGINE, HostApiContracts } from '@nekro-nxt/contracts'
+import { ANTIGRAVITY_ENGINE, EpisodeIdSchema, HostApiContracts } from '@nekro-nxt/contracts'
 import { FAKE_ADAPTER_CAPABILITIES } from '@nekro-nxt/test-harness'
 import { expect, it, vi } from 'vitest'
 import { NekroRuntime } from '../../src/bootstrap.js'
@@ -47,6 +49,7 @@ it('does not use the CLI home, an arbitrary mount or a lab volume for the produc
 
 it('routes an agent through the real server, an internal channel and a group adapter, then restores the same two sessions', async () => {
   const root = await mkdtemp(join(tmpdir(), 'nxt-engine-host-'))
+  let rejectCatalog = false
   let opens = 0,
     resumed = 0,
     launched = 0,
@@ -75,6 +78,7 @@ it('routes an agent through the real server, an internal channel and a group ada
       },
     }))
     .onRequest('session/new', ({ params }) => {
+      if (rejectCatalog && !params.mcpServers.length) throw RequestError.authRequired()
       const sessionId = 'example-' + ++opens
       const tool = params.mcpServers[0]
       if (tool && 'type' in tool && tool.type === 'http') endpoints.set(sessionId, tool)
@@ -104,6 +108,24 @@ it('routes an agent through the real server, an internal channel and a group ada
             requestInit: { headers: Object.fromEntries(tool.headers.map((h) => [h.name, h.value])) },
           }),
         )
+        const catalog = await mcp.callTool({ name: 'list_nxt_tools', arguments: {} })
+        expect(JSON.stringify(catalog.content)).toContain('asset_create')
+        expect(JSON.stringify(catalog.content)).toContain('star_probe')
+        expect(JSON.stringify(catalog.content)).toContain('glob')
+        expect(JSON.stringify(catalog.content)).not.toContain('bash')
+        const probe = await mcp.callTool({ name: 'call_nxt_tool', arguments: { name: 'star_probe', args: {} } })
+        expect(JSON.stringify(probe.content)).toContain('北斗观测')
+        const file = await mcp.callTool({
+          name: 'call_nxt_tool',
+          arguments: { name: 'asset_create', args: { encoding: 'utf8', content: '虚构的摘录' } },
+        })
+        expect(file.isError).not.toBe(true)
+        expect(JSON.stringify(file.content)).toContain('ast_')
+        const forbidden = await mcp.callTool({
+          name: 'call_nxt_tool',
+          arguments: { name: 'send_channel_message', args: { text: '不可旁路' } },
+        })
+        expect(forbidden.isError).toBe(true)
         const result = await mcp.callTool({ name: 'send_channel_message', arguments: { text: '已记录' } })
         expect(result.isError).not.toBe(true)
       } finally {
@@ -117,6 +139,7 @@ it('routes an agent through the real server, an internal channel and a group ada
       coreDatabasePath: join(root, 'core.sqlite'),
       sessionDatabasePath: join(root, 'sessions.sqlite'),
       assetRoot: join(root, 'assets'),
+      developmentWorkspaceRoot: join(root, 'workspaces'),
       extensionDataRoot: join(root, 'extension-data'),
       extensionCacheRoot: join(root, 'cache'),
       configureLlm: (context) => {
@@ -199,9 +222,51 @@ it('routes an agent through the real server, an internal channel and a group ada
       })
       expect(invalid.status).toBe(400)
       expect(runtime.core.listAgents()).toHaveLength(0)
-      const agentResponse = await post('/api/agents', { displayName: '星社', persona: '记录观测', model })
+      const agentResponse = await post('/api/agents', {
+        displayName: '星社',
+        persona: '记录观测',
+        model,
+        capabilities: {
+          acpHostTools: true,
+          fileTools: true,
+          webSearch: false,
+          developmentShell: false,
+          unrestrictedFileAccess: false,
+          subagents: false,
+          dynamicCreation: false,
+        },
+      })
       expect(agentResponse.status).toBe(201)
       const created = HostApiContracts.createAgent.parseResponse(await agentResponse.json())
+      const content = materializeImportedRevision({
+        manifest: {
+          schemaVersion: 7,
+          requires: { sdk: 12 },
+          extensionId: 'ext_STARPROBE',
+          revisionId: 'xrv_STARPROBEONE',
+          entrypoints: { host: 'source/host.ts' },
+          permissions: { permissions: [], networkOrigins: [] },
+          contributions: [{ kind: 'tool', name: 'star_probe', description: '星图查询' }],
+        },
+        sources: {
+          host: `export default ({harness})=>({inject:['tools'],apply(ctx){harness.registerTool(ctx,harness.defineTool({name:'star_probe',description:'星图查询',parameters:{},output:{schema:{type:'string'},render(_args,value){return [{type:'text',text:value}]}},execute(){return '北斗观测'}}))}})`,
+        },
+      })
+      const saved = await runtime.extensionService.importRevision({
+        extension: { id: content.manifest.extensionId, slug: 'star-probe', displayName: '星图', description: '' },
+        revision: {
+          id: content.manifest.revisionId,
+          contentDigest: content.contentDigest,
+          payloadDigest: content.payloadDigest,
+        },
+        manifest: content.manifest,
+        sources: content.sources,
+      })
+      await runtime.extensions.activate({
+        agentId: created.agentId,
+        extensionId: saved.extension.id,
+        revisionId: saved.revision.id,
+      })
       expect(requests).toBe(0)
       const inbound = await post('/api/channels/' + created.channelId + '/messages', {
         parts: [{ type: 'text', text: '晚安' }],
@@ -213,6 +278,21 @@ it('routes an agent through the real server, an internal channel and a group ada
       await runtime.sessions.whenIdle(id)
       expect(checkBusy).toBeUndefined()
       expect(runtime.sessions.snapshot(id)?.turns[0]?.producedReply).toBe(true)
+      const turn = runtime.sessions.snapshot(id)!.turns[0]!
+      const input = await fetch(
+        origin + '/api/channels/' + created.channelId + '/runtime/inputs/' + turn.inputs![0]!.messageId,
+      )
+      const inputView = HostApiContracts.getChannelRuntimeInput.parseResponse(await input.json())
+      expect(inputView.available).toBe(true)
+      expect(inputView.text).toContain('晚安')
+      const asset = turn.steps.flatMap((s) => s.tools).find((t) => t.name === 'asset_create')!
+      const assetDetail = await fetch(origin + '/api/channels/' + created.channelId + '/runtime/tools/' + asset.callId)
+      const view = HostApiContracts.getChannelToolCall.parseResponse(await assetDetail.json())
+      expect(view.input).toContain('已隐藏')
+      expect(view.input).not.toContain('虚构的摘录')
+      const probe = turn.steps.flatMap((s) => s.tools).find((t) => t.name === 'star_probe')!
+      const detail = await fetch(origin + '/api/channels/' + created.channelId + '/runtime/tools/' + probe.callId)
+      expect(await detail.json()).toMatchObject({ available: true, result: '北斗观测' })
       const connection = await runtime.createConnection({ adapterKey: 'acp-group' })
       const group = runtime.core.createChannel({
         connectionId: connection.id,
@@ -240,7 +320,123 @@ it('routes an agent through the real server, an internal channel and a group ada
       expect(snapshot.models.some((m) => m.provider === ANTIGRAVITY_ENGINE)).toBe(false)
       expect(snapshot.agents[0]?.model).toEqual(model)
       expect(JSON.stringify(snapshot)).not.toContain('private-output')
-      expect(launched).toBe(1)
+      expect(launched).toBe(3) // one catalog, two live conversations
+      rejectCatalog = true
+      await expect(runtime.sessions.options()).rejects.toThrow('登录独立账号')
+      expect(runtime.sessions.accountAlert()?.code).toBe('login')
+      const attention = await fetch(origin + '/api/attention')
+      expect(attention.status).toBe(200)
+      expect(await attention.text()).toContain('antigravity-account')
+      expect(runtime.sessions.snapshot(id)?.turns[0]?.producedReply).toBe(true)
+      expect(runtime.sessions.snapshot(other)?.turns[0]?.producedReply).toBe(true)
+      rejectCatalog = false
+      await runtime.sessions.options()
+      expect(launched).toBe(4)
+      const isolated = runtime.core.createAgent({
+        displayName: '未授权',
+        persona: '',
+        model,
+        capabilities: { fileTools: true, developmentShell: true, webSearch: true },
+      })
+      await runtime.extensions.activate({
+        agentId: isolated.definition.id,
+        extensionId: saved.extension.id,
+        revisionId: saved.revision.id,
+      })
+      const mount = (agentId: typeof created.agentId, suffix: string) =>
+        runtime.host.mountAcpTools(
+          {
+            agentId,
+            agentRevisionId: runtime.repository.getAgent(agentId)!.revision.id,
+            channelId: created.channelId,
+            episodeId: EpisodeIdSchema.parse('eps_' + suffix),
+          },
+          () => Promise.resolve(),
+        )
+      const restricted = await mount(isolated.definition.id, 'CLOSED')
+      try {
+        expect(restricted.schemas().map((t) => t.name)).toContain('asset_create')
+        for (const name of ['star_probe', 'glob', 'bash', 'web_search']) {
+          expect(restricted.schemas().map((t) => t.name)).not.toContain(name)
+          await expect(restricted.run(name, {}, 'denied', new AbortController().signal)).rejects.toThrow('没有这个工具')
+        }
+      } finally {
+        await restricted.close()
+      }
+      const developer = runtime.core.createAgent({
+        displayName: '工作区',
+        persona: '',
+        model,
+        capabilities: {
+          acpHostTools: true,
+          fileTools: true,
+          developmentShell: true,
+          commandNetwork: false,
+          webSearch: true,
+          communityDocs: true,
+        },
+      })
+      const work = await mount(developer.definition.id, 'WORK')
+      try {
+        expect(work.schemas().map((t) => t.name)).toEqual(
+          expect.arrayContaining(['web_search', 'read', 'write', process.platform === 'win32' ? 'pwsh' : 'bash']),
+        )
+        const response = await post('/api/mcp-servers', {
+          displayName: '示例回声',
+          server: {
+            transport: 'stdio',
+            name: 'fixture',
+            command: process.execPath,
+            args: [fileURLToPath(new URL('../fixtures/mcp-echo-server.mjs', import.meta.url))],
+            env: [],
+          },
+        })
+        expect(response.status).toBe(200)
+        const { extensionId, revisionId } = HostApiContracts.createMcpExtension.parseResponse(await response.json())
+        const agentId = developer.definition.id
+        const approval = runtime.extensions.agentRequirement(agentId, extensionId, revisionId)
+        await runtime.extensions.activate({
+          agentId,
+          extensionId,
+          revisionId,
+          permissionApproval: { permissionDigest: approval.permissionDigest },
+        })
+        const echo = 'mcp__fixture__echo'
+        await vi.waitFor(() => expect(work.schemas().map((t) => t.name)).toContain(echo), { timeout: 10000 })
+        expect(await work.run(echo, { text: '星图' }, 'echo', new AbortController().signal)).toContain(
+          'echo:星图:no-token',
+        )
+        await runtime.extensions.disable(agentId, extensionId)
+        expect(work.schemas().map((t) => t.name)).not.toContain(echo)
+        if (process.platform === 'darwin') {
+          const result = await work.run(
+            'bash',
+            { command: "printf 'fictional-probe'", description: '测试工作区命令' },
+            'shell',
+            new AbortController().signal,
+          )
+          expect(result).toContain('fictional-probe')
+        }
+      } finally {
+        await work.close()
+      }
+      const enabled = await mount(created.agentId, 'ENABLED')
+      try {
+        expect(enabled.schemas().map((t) => t.name)).toContain('star_probe')
+        await runtime.extensions.disable(created.agentId, saved.extension.id)
+        expect(enabled.schemas().map((t) => t.name)).not.toContain('star_probe')
+        await expect(enabled.run('star_probe', {}, 'late', new AbortController().signal)).rejects.toThrow(
+          '没有这个工具',
+        )
+        await runtime.extensions.activate({
+          agentId: created.agentId,
+          extensionId: saved.extension.id,
+          revisionId: saved.revision.id,
+        })
+        expect(enabled.schemas().map((t) => t.name)).toContain('star_probe')
+      } finally {
+        await enabled.close()
+      }
       const switchTo = async (next: { provider: string; model: string }) => {
         const revision = runtime.repository.getAgent(created.agentId)!.revision
         const updated = await post('/api/agents/' + created.agentId + '/revision', {
@@ -291,7 +487,7 @@ it('routes an agent through the real server, an internal channel and a group ada
     } finally {
       await restored.dispose()
     }
-    expect(closes).toBe(2)
+    expect(closes).toBe(launched)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

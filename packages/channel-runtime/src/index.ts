@@ -594,7 +594,8 @@ export const isSessionCompatibleRevision = (previous: AgentRevisionRecord, targe
   previous.model.provider === target.model.provider &&
   previous.model.model === target.model.model &&
   previous.model.reasoningEffort === target.model.reasoningEffort &&
-  canonicalJson({ ...previous.capabilities }) === canonicalJson({ ...target.capabilities })
+  canonicalJson({ ...previous.capabilities, acpHostTools: previous.capabilities.acpHostTools ?? false }) ===
+    canonicalJson({ ...target.capabilities, acpHostTools: target.capabilities.acpHostTools ?? false })
 
 const laneKey = (channelId: ChannelId, agentId: AgentId): string => `${channelId}\u0000${agentId}`
 

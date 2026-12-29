@@ -1,3 +1,4 @@
+import type { Context } from '@deepseek-ai/cordis'
 import type { AgentHandle } from '@deepseek-ai/dsh-agent'
 import type { AgentRevisionRecord } from '@nekro-nxt/core'
 import type { ChannelId, EpisodeId } from '@nekro-nxt/contracts'
@@ -8,6 +9,8 @@ export interface OwnedSession<Dynamic> {
   readonly revision: AgentRevisionRecord
   readonly channelId: ChannelId
   readonly episodeId: EpisodeId
+  toolContext?: Context
+  toolIdle?: () => Promise<void>
   handle?: AgentHandle
   dynamic?: Dynamic
   /** Prompt measurement and the capability packs of this session (#133). */

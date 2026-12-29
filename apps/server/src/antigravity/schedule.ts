@@ -11,6 +11,7 @@ export function registerSchedule(
   invoke: (
     name: string,
     action: Parameters<Execute>[1],
+    args?: unknown,
   ) => Promise<{ content: { type: 'text'; text: string }[]; isError?: boolean }>,
 ) {
   const { agentId, channelId } = owner
@@ -40,18 +41,21 @@ export function registerSchedule(
       inputSchema: z.strictObject({ ...fields, label, note }),
     },
     (args) =>
-      invoke('schedule_create', () =>
-        JSON.stringify(
-          view(
-            tasks.create({
-              agentId,
-              channelId,
-              label: args.label,
-              ...(args.note === undefined ? {} : { note: args.note }),
-              schedule: parseTaskSchedule(args, now()),
-            }),
+      invoke(
+        'schedule_create',
+        () =>
+          JSON.stringify(
+            view(
+              tasks.create({
+                agentId,
+                channelId,
+                label: args.label,
+                ...(args.note === undefined ? {} : { note: args.note }),
+                schedule: parseTaskSchedule(args, now()),
+              }),
+            ),
           ),
-        ),
+        args,
       ),
   )
   server.registerTool('schedule_list', { description: '查看本频道的定时任务。', inputSchema: z.strictObject({}) }, () =>
@@ -64,21 +68,24 @@ export function registerSchedule(
       inputSchema: z.strictObject({ ...fields, taskId, label: label.optional(), note }),
     },
     (args) =>
-      invoke('schedule_update', () =>
-        JSON.stringify(
-          view(
-            tasks.update(actor, args.taskId, {
-              ...(args.label ? { label: args.label } : {}),
-              ...(args.note === undefined ? {} : { note: args.note }),
-              ...(args.at !== undefined ||
-              args.delayMinutes !== undefined ||
-              args.cron !== undefined ||
-              args.timezone !== undefined
-                ? { schedule: parseTaskSchedule(args, now()) }
-                : {}),
-            }),
+      invoke(
+        'schedule_update',
+        () =>
+          JSON.stringify(
+            view(
+              tasks.update(actor, args.taskId, {
+                ...(args.label ? { label: args.label } : {}),
+                ...(args.note === undefined ? {} : { note: args.note }),
+                ...(args.at !== undefined ||
+                args.delayMinutes !== undefined ||
+                args.cron !== undefined ||
+                args.timezone !== undefined
+                  ? { schedule: parseTaskSchedule(args, now()) }
+                  : {}),
+              }),
+            ),
           ),
-        ),
+        args,
       ),
   )
   for (const [name, description, action] of [
@@ -95,6 +102,6 @@ export function registerSchedule(
     ['schedule_run_now', '立即触发一次任务。', async (id: string) => (await tasks.run(actor, id)).woke],
   ] as const)
     server.registerTool(name, { description, inputSchema: z.strictObject({ taskId }) }, (args) =>
-      invoke(name, async () => JSON.stringify(await action(args.taskId))),
+      invoke(name, async () => JSON.stringify(await action(args.taskId)), args),
     )
 }

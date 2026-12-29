@@ -676,9 +676,12 @@ export class PersistentExtensionMounts {
     instance.attachments.set(agentId, attachment)
     try {
       await Promise.all(
-        [...this.#sessions.handles()]
-          .filter(([sessionId]) => this.#sessions.get(sessionId)?.revision.agentId === agentId)
-          .map(([sessionId, handle]) => this.#mountInSession(instance, attachment, sessionId, handle.agent.ctx)),
+        [...this.#sessions.records()].flatMap((record) => {
+          const context = record.handle?.agent.ctx ?? record.toolContext
+          return context && record.revision.agentId === agentId
+            ? [this.#mountInSession(instance, attachment, record.sessionId, context)]
+            : []
+        }),
       )
       attachment.commandsReady = true
     } catch (error) {

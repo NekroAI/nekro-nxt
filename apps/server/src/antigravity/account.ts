@@ -125,6 +125,43 @@ export class AntigravityAccount {
   private pending: Pending | undefined
   private operation: Promise<View> | undefined
   private closed = false
+  private checked = 0
+  private warning: { code: string; at: number; detail: string; critical: boolean } | undefined
+  private readonly listeners = new Set<() => void>()
+  subscribe(listener: () => void) {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+  private updateWarning(warning?: typeof this.warning) {
+    if (warning?.code === this.warning?.code && warning?.detail === this.warning?.detail) return
+    this.warning = warning
+    for (const listener of this.listeners) listener()
+  }
+  alert() {
+    return this.warning
+  }
+  warn(code: string, detail: string, critical = true) {
+    this.updateWarning({ code, detail, critical, at: this.warning?.code === code ? this.warning.at : Date.now() })
+  }
+  // Only a recently used engine is checked. No idle polling or model requests.
+  checkAfterTurn() {
+    if (this.closed || this.operation || this.pending || Date.now() - this.checked < 300000) return
+    this.checked = Date.now()
+    void this.quota().catch(() => undefined)
+  }
+  private observe(view: View) {
+    if (view.state === 'signed-out') this.warn('login', '独立账号未登录，使用此引擎的智能体无法回应。')
+    if (view.state !== 'signed-in') return view
+    if (view.stale) this.warn('query', '额度查询失败，请检查网络和账号。', false)
+    else if (view.quotas) {
+      this.checked = Date.now()
+      const min = Math.min(...view.quotas.map((item) => item.remaining))
+      if (min <= 0) this.warn('empty', '至少一组额度已用完，请检查受影响的模型和重置时间。')
+      else if (min <= 0.1) this.warn('low', '至少一组额度只剩 ' + Math.ceil(min * 100) + '%，请查看重置时间。', false)
+      else this.updateWarning()
+    } else if (this.warning?.code === 'login' || this.warning?.code === 'status') this.updateWarning()
+    return view
+  }
   private last: Extract<View, { state: 'signed-in' }> | undefined
   private reading: Promise<View> | undefined
   constructor(private readonly run = launch) {}
@@ -220,6 +257,7 @@ export class AntigravityAccount {
   }
   request(input: Input | { action: 'query' }, beforeChange?: () => Promise<void>): Promise<View> {
     const read = input.action === 'query' || input.action === 'usage'
+    if (input.action === 'status' && this.reading) return this.reading.catch(() => this.request(input))
     if (read && this.reading)
       return this.reading.then((view) => {
         if (input.action === 'usage' && view.state === 'signed-in' && view.account !== input.account)
@@ -228,15 +266,27 @@ export class AntigravityAccount {
       })
     if (this.closed || this.operation) return Promise.reject(new AcpConfigError('账号操作尚未结束，请稍后重试。'))
     if (input.action === 'finish' || input.action === 'start' || input.action === 'logout') this.last = undefined
-    this.operation = this.execute(input, beforeChange).finally(() => {
-      this.reading = undefined
-      this.operation = undefined
-    })
+    this.operation = this.execute(input, beforeChange)
+      .then((view) => this.observe(view))
+      .catch((error: unknown) => {
+        if (read || input.action === 'status')
+          this.warn(
+            read ? 'query' : 'status',
+            read ? '暂时无法查询额度，请检查账号或网络。' : '无法确认独立账号状态，请检查 Docker 或登录状态。',
+            !read,
+          )
+        throw error
+      })
+      .finally(() => {
+        this.reading = undefined
+        this.operation = undefined
+      })
     if (read) this.reading = this.operation
     return this.operation
   }
   async dispose() {
     this.closed = true
+    this.listeners.clear()
     await this.operation?.catch(() => undefined)
     await this.cancel()
   }

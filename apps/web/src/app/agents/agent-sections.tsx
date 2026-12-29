@@ -586,7 +586,7 @@ export function CapabilitiesSection({
         <PropertyList>
           <PropertyRow
             label="频道工具"
-            description="支持发送与引用、查历史、读文本附件、更新笔记，以及平台支持的撤回和戳一戳。DSH 的子对话、扩展工具、文件和命令权限在此引擎下不生效。"
+            description="支持发送与引用、查历史、读文本附件、更新笔记，以及平台支持的撤回和戳一戳。还可以创建附件、查询附件信息。支持视觉时可查看历史图片。"
           >
             <Chip tone="ok">已启用</Chip>
           </PropertyRow>
@@ -597,7 +597,104 @@ export function CapabilitiesSection({
               onCheckedChange={(checked) => setCapability('scheduledTasks', checked)}
             />
           </PropertyRow>
+          <PropertyRow
+            label="NXT 工具授权"
+            description="允许调用已启用的扩展和 MCP 工具。工具结果会发给 Google。子对话、动态创造、完整文件访问和编排模式仍不可用。"
+          >
+            <Switch
+              label="NXT 工具授权"
+              checked={!!caps.acpHostTools}
+              onCheckedChange={(enabled) =>
+                confirmIfRisky(
+                  enabled,
+                  '允许使用 NXT 工具？',
+                  '此智能体绑定的所有频道都可使用已启用的扩展及其外部服务。' +
+                    (caps.developmentShell
+                      ? '现有命令权限和关联账号也会生效。'
+                      : caps.fileTools
+                        ? '现有工作区文件权限也会生效。'
+                        : '') +
+                    '启用前请核对授权范围。',
+                  () =>
+                    update((current) => ({
+                      ...current,
+                      capabilities: { ...current.capabilities, acpHostTools: enabled },
+                    })),
+                )
+              }
+            />
+          </PropertyRow>
+          {caps.acpHostTools && (
+            <>
+              <PropertyRow label="查阅社区文档">
+                <Switch
+                  label="查阅社区文档"
+                  checked={caps.communityDocs}
+                  onCheckedChange={(value) => setCapability('communityDocs', value)}
+                />
+              </PropertyRow>
+              <PropertyRow
+                label="网页搜索"
+                description={availability.webSearch.unavailableReason ?? '使用已配置的搜索服务，可能产生额外费用。'}
+              >
+                <Switch
+                  label="网页搜索"
+                  checked={caps.webSearch}
+                  disabled={!availability.webSearch.available && !caps.webSearch}
+                  onCheckedChange={(value) => setCapability('webSearch', value)}
+                />
+              </PropertyRow>
+              <PropertyRow label="工作区文件" description="可在此智能体的工作区中读写文件，所有绑定频道共用这个目录。">
+                <Switch
+                  label="工作区文件"
+                  checked={caps.fileTools}
+                  onCheckedChange={(value) => setAccess('fileTools', value)}
+                />
+              </PropertyRow>
+              <PropertyRow label="运行命令" description="使用 NXT 工作区和命令权限。开启后可以使用已授权的账号和凭据。">
+                <Switch
+                  label="运行命令"
+                  checked={caps.developmentShell}
+                  onCheckedChange={(value) => setAccess('developmentShell', value)}
+                />
+              </PropertyRow>
+              {caps.developmentShell && (
+                <>
+                  <CommandNetworkRow caps={{ ...caps, unrestrictedFileAccess: false }} update={update} />
+                  <CommandAccountRows agentName={name} caps={caps} update={update} />
+                  {agent && <CommandCredentialRows agentId={agent.id} />}
+                </>
+              )}
+            </>
+          )}
+          <PropertyRow label="语音消息转文字" badge={!speechReady ? <Chip tone="warn">待配置</Chip> : undefined}>
+            <Switch
+              label="语音消息转文字"
+              checked={caps.voiceTranscription}
+              disabled={!speechReady && !caps.voiceTranscription}
+              onCheckedChange={(value) =>
+                update((current) => ({
+                  ...current,
+                  capabilities: { ...current.capabilities, voiceTranscription: value },
+                }))
+              }
+            />
+          </PropertyRow>
         </PropertyList>
+        <ConfirmDialog
+          open={pending !== null}
+          onOpenChange={(open) => !open && setPending(null)}
+          title={pending?.title ?? ''}
+          confirmLabel="允许"
+          danger
+          onConfirm={() => {
+            pending?.apply()
+            setPending(null)
+          }}
+        >
+          <p>{pending?.body}</p>
+          <p className={styles.note}>确认后还需要保存才会生效。</p>
+        </ConfirmDialog>
       </PropertyGroup>
     )
   return (

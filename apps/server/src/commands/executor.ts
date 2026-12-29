@@ -11,7 +11,7 @@ import {
 } from '@nekro-nxt/contracts'
 import type { ChannelRuntime } from '@nekro-nxt/channel-runtime'
 import type { SqliteCoreRepository } from '@nekro-nxt/storage-sqlite'
-import { type CommandEngine, engineStatus, usageText } from './usage.js'
+import { type CommandEngine, engineStatus, selection, usageText } from './usage.js'
 import { RESPONSE_MODE_LABELS } from './builtins.js'
 import type { CommandDirectory } from './catalog.js'
 import { mutateRecord, type CommandReplies } from './replies.js'
@@ -409,11 +409,16 @@ export class CommandExecutor {
     const repository = this.#o.repository
     const binding = repository.getBinding(record.channelId)
     if (!port || binding === undefined) return {}
+    const checkEngine = () => {
+      if (selection(repository, record.channelId, this.#o.engine)?.engine === 'Antigravity')
+        throw new Error('Antigravity 自行管理上下文，无法调整压缩阈值。可用 /status 查看占用。')
+    }
     // The conversation the channel is in now, read at each call so a reset in between is respected.
     const sessionId = () => repository.getActiveEpisode(record.channelId, binding.agentId)?.dshSessionId
     return {
       compactionThreshold: {
         read: async () => {
+          checkEngine()
           const revision = repository.getAgent(binding.agentId)?.revision
           const contextWindow = revision === undefined ? undefined : await port.contextWindowOf(revision.model)
           const current = sessionId()
@@ -428,6 +433,7 @@ export class CommandExecutor {
           }
         },
         set: (ratio) => {
+          checkEngine()
           guard(true)
           const current = sessionId()
           if (current === undefined) throw new Error('当前还没有进行中的对话，开始对话后再调整。')

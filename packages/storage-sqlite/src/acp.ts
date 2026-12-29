@@ -62,6 +62,17 @@ export class AcpJournal {
     return { model: revision.model, previous: z.string().min(1).parse(row['remote']) }
   }
 
+  replaceMissing(input: Opening, previous: string, remote: string) {
+    // A missing remote does not invalidate local delivery receipts or the durable queue.
+    if (
+      previous === remote ||
+      this.db
+        .prepare('UPDATE sessions SET remote=? WHERE episode=? AND channel=? AND revision=? AND remote=?')
+        .run(remote, input.episodeId, input.channelId, input.agentRevisionId, previous).changes !== 1
+    )
+      throw new Error('原会话记录已变化，停止恢复。')
+  }
+
   bind(input: Opening, remote: string) {
     this.db.exec('BEGIN')
     try {

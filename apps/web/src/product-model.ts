@@ -115,6 +115,7 @@ export interface AgentSummary {
     readonly commandNetwork: boolean
     readonly communityFeedbackAuto: boolean
     /** Voice messages reach the agent with a transcript. */
+    readonly acpHostTools?: boolean | undefined
     readonly voiceTranscription: boolean
     /** Looking up the user documentation on the community site. */
     readonly communityDocs: boolean

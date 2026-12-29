@@ -73,6 +73,24 @@ export class AcpChannel {
       .join('\n')
   }
 
+  get supportsImage() {
+    return this.capabilities.image === true
+  }
+  async inspectImage(channel: ChannelId, assetId: Parameters<typeof this.repository.getAssetById>[0]) {
+    if (!this.supportsImage || !this.repository.canAccessAsset(assetId, channel))
+      throw new Error('频道无法查看此图片。')
+    const asset = this.repository.getAssetById(assetId)
+    if (
+      !asset ||
+      asset.byteSize > 4 * 1024 * 1024 ||
+      !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(asset.mediaType)
+    )
+      throw new Error('图片不可用。')
+    const bytes = await readFile(this.assets.blobPath(asset))
+    if (bytes.length !== asset.byteSize) throw new Error('图片大小不一致。')
+    return { type: 'image' as const, data: bytes.toString('base64'), mimeType: asset.mediaType }
+  }
+
   requireMember(channel: ChannelId, member: ChannelMemberId) {
     if (this.repository.getChannelMember(member)?.channelId !== channel) throw new Error('成员不在当前频道。')
   }

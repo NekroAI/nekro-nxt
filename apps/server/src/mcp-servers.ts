@@ -189,13 +189,13 @@ export const mountMcpServers = (
 ): void => {
   for (const config of configs) {
     const prefix = `mcp__${config.serverName}__`
-    void Promise.resolve(context.plugin(McpClientPlugin, config)).then(
-      () =>
-        report(config.serverName, {
-          toolCount: context.tools.schemas(scopeOf(context)).filter(({ name }) => name.startsWith(prefix)).length,
-        }),
-      (error: unknown) => report(config.serverName, { error }),
-    )
+    // The MCP client injects tools. Its owning extension may declare no services of its own.
+    void Promise.resolve(context.plugin(McpClientPlugin, config))
+      .then(({ ctx }) => ctx.tools.schemas(scopeOf(ctx)).filter(({ name }) => name.startsWith(prefix)).length)
+      .then(
+        (toolCount) => report(config.serverName, { toolCount }),
+        (error: unknown) => report(config.serverName, { error }),
+      )
   }
 }
 
