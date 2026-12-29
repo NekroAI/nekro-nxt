@@ -1321,6 +1321,7 @@ export class NekroRuntime {
         },
         subConversations: {
           store: repository,
+          removeAcpLog: (id) => sessions.forgetChild(id),
           retention: () => readSubConversationRetention({ get: (key) => repository.getSystemSetting(key) }),
           changed: () => {
             for (const listener of subConversationChanges) listener()
@@ -1610,6 +1611,9 @@ export class NekroRuntime {
           nudgeChannelMember: (input) => channels.nudgeChannelMember(input),
           secrets,
           schedule: { tasks: scheduledTasks, now },
+          childrenChanged: () => {
+            for (const listener of subConversationChanges) listener()
+          },
           mountTools: (opening, idle) => host.mountAcpTools(opening, idle),
         },
         options.launchAntigravity,

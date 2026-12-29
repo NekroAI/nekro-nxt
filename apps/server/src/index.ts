@@ -564,6 +564,7 @@ export interface DshHostRuntimeOptions {
   /** Where sub-conversations are recorded and how long ended ones are kept; in memory without it. */
   readonly subConversations?: {
     readonly store: SubConversationStore
+    readonly removeAcpLog?: SubConversationStore['deleteSubConversation']
     readonly retention: () => SubConversationRetention
     readonly changed?: () => void
   }
@@ -3498,6 +3499,7 @@ export class DshHostRuntime implements AgentSessionDriver {
       context,
       scripts: conversationScripts,
       store: this.#subConversationStore,
+      removeAcpLog: (id) => options.subConversations?.removeAcpLog?.(id),
       sessionsRoot: this.#sessionsRoot,
       ownerOf: (parentSessionId) => {
         const owned = this.#sessions.get(parentSessionId)

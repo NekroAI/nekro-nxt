@@ -1,3 +1,4 @@
+import type { HookReceiver } from '../../src/antigravity/child-hooks.js'
 import { parseArgs } from 'node:util'
 import { configureSession, defaultModel, AcpConfigError } from '../../src/antigravity/model.js'
 import { execFileSync } from 'node:child_process'
@@ -9,7 +10,13 @@ const { values } = parseArgs({
   args: process.argv.slice(3),
   options: { model: { type: 'string' }, 'thought-level': { type: 'string' }, correct: { type: 'boolean' } },
 })
-if (mode !== 'live' && mode !== 'group' && (mode !== 'options' || values.correct) && Object.keys(values).length)
+if (
+  mode !== 'children' &&
+  mode !== 'live' &&
+  mode !== 'group' &&
+  (mode !== 'options' || values.correct) &&
+  Object.keys(values).length
+)
   throw new AcpConfigError('此试验不支持这些选项。')
 const selection = {
   ...defaultModel,
@@ -65,7 +72,7 @@ if (mode === 'login') {
       throw new Error('空白环境意外获得授权，停止试验。')
     }),
   )
-} else if (mode === 'live' || mode === 'group' || mode === 'scenario' || mode === 'options') {
+} else if (mode === 'children' || mode === 'live' || mode === 'group' || mode === 'scenario' || mode === 'options') {
   try {
     const status = checkLabAccount(false)
     if (status !== 'available' && status !== 'unconfirmed' && status !== 'timeout') {
@@ -100,46 +107,83 @@ if (mode === 'login') {
       })
       console.log('并发、追加、停止和重启试验通过。')
     } else {
+      let hook: HookReceiver | undefined
       const { checkConversation, checkGroup, withLab } = await import('./lab.js')
-      await withContainer('live', (stream) =>
-        withLab(
-          stream,
-          async (lab) => {
-            const { driver, adapter } = lab
-            try {
-              if (mode === 'group') {
-                console.log(JSON.stringify(await checkGroup(lab)))
-                console.log('附件读取、提及和引用回复试验通过。')
-                return
+      await withContainer(
+        'live',
+        (stream) =>
+          withLab(
+            stream,
+            async (lab) => {
+              const { driver, adapter } = lab
+              try {
+                if (mode === 'children') {
+                  hook = (event) => driver.hook(event)
+                  const current = lab.core.listAgents()[0]!
+                  lab.core.reviseAgent(current.definition.id, current.revision.id, {
+                    displayName: current.revision.displayName,
+                    persona: current.revision.persona,
+                    model: selection,
+                    capabilities: { subagents: true },
+                  })
+                  const id = await lab.receive(
+                    lab.first,
+                    '请使用 invoke_subagent 创建一个名为「验算」的 research 子对话，让它算 13+4，并用 send_message 只把数字汇报给你。等收到后，由你通过 send_channel_message 只发一次这个数字。',
+                  )
+                  await driver.whenIdle(id)
+                  const rows = lab.repository.listSubConversations({ channelId: lab.first })
+                  console.log(
+                    JSON.stringify({
+                      children: rows.length,
+                      states: rows.map((r) => r.closeReason),
+                      model: !!rows[0]?.model,
+                    }),
+                  )
+                  if (
+                    rows.length !== 1 ||
+                    rows[0]?.closeReason !== 'completed' ||
+                    !rows[0].summary?.includes('17') ||
+                    adapter.deliveries.length !== 1 ||
+                    !adapter.deliveries[0]?.parts.some((p) => p.type === 'text' && p.text.includes('17'))
+                  )
+                    throw new Error('子对话没有完成预期汇报。')
+                  console.log('原生子对话委派、汇报与频道回执试验通过。')
+                  return
+                }
+                if (mode === 'group') {
+                  console.log(JSON.stringify(await checkGroup(lab)))
+                  console.log('附件读取、提及和引用回复试验通过。')
+                  return
+                }
+                await checkConversation(lab)
+                console.log('两轮虚构口令测试通过。')
+              } finally {
+                console.log(
+                  JSON.stringify({
+                    turns: driver.turns.map((t) => [t.stop, t.response]),
+                    elapsedMs: driver.turns.map((t) => t.elapsedMs),
+                    failedTools: driver.turns.map((t) => t.failedTools),
+                    updates: Object.fromEntries(driver.updates),
+                    denied: driver.denied,
+                    deliveries: adapter.deliveries.length,
+                    tools: [...driver.sessions.keys()].flatMap((id) =>
+                      driver
+                        .snapshot(id)
+                        .turns.flatMap((turn) => turn.steps.flatMap((step) => step.tools.map((tool) => tool.name))),
+                    ),
+                    options: [...driver.options],
+                    selected: [...driver.sessions.values()].map((s) =>
+                      Object.fromEntries(s.settings.map((o) => [o.id, o.current])),
+                    ),
+                    occupancy: [...driver.sessions.keys()].map((id) => driver.snapshot(id).occupancy),
+                    requests: driver.responses.length,
+                  }),
+                )
               }
-              await checkConversation(lab)
-              console.log('两轮虚构口令测试通过。')
-            } finally {
-              console.log(
-                JSON.stringify({
-                  turns: driver.turns.map((t) => [t.stop, t.response]),
-                  elapsedMs: driver.turns.map((t) => t.elapsedMs),
-                  failedTools: driver.turns.map((t) => t.failedTools),
-                  updates: Object.fromEntries(driver.updates),
-                  denied: driver.denied,
-                  deliveries: adapter.deliveries.length,
-                  tools: [...driver.sessions.keys()].flatMap((id) =>
-                    driver
-                      .snapshot(id)
-                      .turns.flatMap((turn) => turn.steps.flatMap((step) => step.tools.map((tool) => tool.name))),
-                  ),
-                  options: [...driver.options],
-                  selected: [...driver.sessions.values()].map((s) =>
-                    Object.fromEntries(s.settings.map((o) => [o.id, o.current])),
-                  ),
-                  occupancy: [...driver.sessions.keys()].map((id) => driver.snapshot(id).occupancy),
-                  requests: driver.responses.length,
-                }),
-              )
-            }
-          },
-          { selection, corrections: values.correct === true },
-        ),
+            },
+            { selection, corrections: values.correct === true },
+          ),
+        mode === 'children' ? (event) => hook?.(event) ?? false : undefined,
       )
     }
   } catch (error) {
@@ -154,4 +198,4 @@ if (mode === 'login') {
     )
     process.exitCode = 1
   }
-} else throw new Error('请指定 probe、login、check、options、live、group 或 scenario。')
+} else throw new Error('请指定 probe、login、check、options、live、group、children 或 scenario。')

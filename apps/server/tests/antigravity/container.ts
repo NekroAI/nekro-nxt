@@ -1,3 +1,4 @@
+import { openChildHooks, type HookReceiver } from '../../src/antigravity/child-hooks.js'
 import { dockerStream, toolNames, settingsFor } from '../../src/antigravity/transport.js'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -68,10 +69,15 @@ export function checkLabAccount(interactive: boolean) {
   return status
 }
 
-export async function withContainer(mode: 'probe' | 'live' | 'scenario', run: (stream: Stream) => Promise<void>) {
+export async function withContainer(
+  mode: 'probe' | 'live' | 'scenario',
+  run: (stream: Stream) => Promise<void>,
+  receive?: HookReceiver,
+) {
   if (mode === 'probe') return execute(dockerArgs(mode), 20_000, run)
   requireLabProfile()
   const tmp = await mkdtemp(join(tmpdir(), 'nxt-agy-config-'))
+  let hooks: Awaited<ReturnType<typeof openChildHooks>> | undefined
   try {
     const settings = join(tmp, 'settings.json')
     const policy = structuredClone(trialSettings)
@@ -84,8 +90,15 @@ export async function withContainer(mode: 'probe' | 'live' | 'scenario', run: (s
       '--mount',
       `type=bind,src=${settings},dst=/profile/.gemini/antigravity-cli/settings.json,readonly`,
     )
+    if (receive) {
+      hooks = await openChildHooks(receive)
+      const path = join(tmp, 'hooks.json')
+      await writeFile(path, JSON.stringify(hooks.config), { mode: 0o644 })
+      args.splice(1, 0, '--mount', 'type=bind,src=' + path + ',dst=/profile/.gemini/config/hooks.json,readonly')
+    }
     await execute(args, 150_000, run)
   } finally {
+    await hooks?.close()
     await rm(tmp, { recursive: true, force: true })
   }
 }

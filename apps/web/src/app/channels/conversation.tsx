@@ -39,7 +39,7 @@ import { subConversationStatus } from './sub-conversation-rows.js'
 import subStyles from './sub-conversations.module.css'
 import { CompactionFailedRow, CompactionRow, MessageRow, TurnRow } from './timeline.js'
 import { ContextResetDialog, useCompactionDoneToast, type ContextReset } from './context-reset-dialog.js'
-import { buildTimeline, relativeTime } from './timeline-model.js'
+import { buildTimeline, formatDuration, relativeTime } from './timeline-model.js'
 
 const EMPTY: readonly ConversationMessage[] = []
 const XRAY_KEY = 'nekro-nxt.channel-xray'
@@ -488,6 +488,7 @@ export function SubConversationView({
   const [confirm, setConfirm] = useState<'close' | 'delete' | null>(null)
   const go = useGo()
   const phone = usePhone()
+  const api = useProductApi()
   const status = read?.conversation.status ?? summary?.status
   const changedAt = summary?.closedAt ?? summary?.status
 
@@ -498,6 +499,17 @@ export function SubConversationView({
       workspaceApi
         .getSubConversationRuntime(conversationId, { signal: controller.signal })
         .then((next) => {
+          if (controller.signal.aborted) return
+          // A poll can see completion before the snapshot notification reaches the list and mobile header.
+          const item = next.conversation
+          if (
+            item.status === 'closed' &&
+            api.getState().subConversations.some((row) => row.id === item.id && row.status === 'open')
+          ) {
+            api.setState((state) => ({
+              subConversations: state.subConversations.map((row) => (row.id === item.id ? item : row)),
+            }))
+          }
           setRead(next)
           setMissing(false)
           if (next.conversation.status === 'open') timer = setTimeout(load, SUB_CONVERSATION_POLL_MS)
@@ -511,7 +523,7 @@ export function SubConversationView({
       controller.abort()
       if (timer !== undefined) clearTimeout(timer)
     }
-  }, [conversationId, changedAt])
+  }, [api, conversationId, changedAt])
 
   const conversation = read?.conversation ?? summary
   if (!conversation) {
@@ -534,6 +546,12 @@ export function SubConversationView({
     )
   }
   const turns = read?.runtime.turns ?? []
+  const native = conversation.engine === 'antigravity'
+  const activity = read?.antigravity
+  const duration =
+    native && conversation.closedAt !== undefined
+      ? formatDuration(Math.max(0, conversation.closedAt - conversation.createdAt))
+      : undefined
   return (
     <section className={styles.chan} aria-label={conversation.title}>
       <header className={styles.head}>
@@ -556,15 +574,18 @@ export function SubConversationView({
             <Link to={`/channels/${channel.id}`} className={subStyles.channelLink}>
               {channel.name}
             </Link>
-            <span>
-              {conversation.openedBy === 'agent'
-                ? `${agent?.name ?? '智能体'}开启`
-                : conversation.authoringTaskId === undefined
-                  ? 'NekroNXT 开启'
-                  : 'NekroNXT 开启 · 验证扩展候选'}
-              {` · ${relativeTime(conversation.createdAt)}`}
-            </span>
-            {conversation.model === undefined ? null : (
+            {native && phone ? null : (
+              <span>
+                {conversation.openedBy === 'agent'
+                  ? `${agent?.name ?? '智能体'}开启`
+                  : conversation.authoringTaskId === undefined
+                    ? 'NekroNXT 开启'
+                    : 'NekroNXT 开启 · 验证扩展候选'}
+                {` · ${relativeTime(conversation.createdAt)}`}
+              </span>
+            )}
+            {native && !phone ? <span>Antigravity</span> : null}
+            {native || conversation.model === undefined ? null : (
               <span>{subConversationModelLabel(conversation.model, models)}</span>
             )}
             {conversation.authoringTaskId === undefined ? null : (
@@ -574,25 +595,61 @@ export function SubConversationView({
             )}
           </div>
         </div>
-        {conversation.status === 'open' ? (
+        {native && conversation.status === 'open' ? null : conversation.status === 'open' ? (
           <Button size="small" onClick={() => setConfirm('close')}>
             结束
           </Button>
         ) : (
           <Button size="small" variant="danger" onClick={() => setConfirm('delete')}>
-            销毁
+            {native ? '删除记录' : '销毁'}
           </Button>
         )}
       </header>
       <div className={styles.conv} role="log" aria-label="子对话记录">
         <div className={styles.convInner}>
-          {conversation.summary ? (
+          {native ? (
+            <div className={subStyles.summary}>
+              <b>委派任务{duration ? ' · ' + duration : ''}</b>
+              <small>
+                {phone ? 'Antigravity · ' : ''}
+                {conversation.model?.model ?? '由引擎选择模型'}
+              </small>
+              {activity?.task ? <p>{activity.task}</p> : null}
+            </div>
+          ) : null}
+          {activity?.events.map((event, i) => (
+            <div className={subStyles.summary} key={event.at + '-' + i}>
+              <b>
+                {
+                  { report: '向主对话汇报', instruction: '主对话补充说明', tool: '工具调用', failed: '工具调用失败' }[
+                    event.kind
+                  ]
+                }{' '}
+                · {new Date(event.at).toLocaleTimeString('zh-CN', { hour12: false })}
+              </b>
+              <p>{event.text}</p>
+            </div>
+          ))}
+          {native && status === 'open' ? (
+            <div className={subStyles.summary}>
+              <b>正在处理</b>
+              <p>收到子对话的汇报后会显示在这里。</p>
+            </div>
+          ) : null}
+          {conversation.summary &&
+          !activity?.events.some((event) => event.kind === 'report' && event.text === conversation.summary) ? (
             <div className={subStyles.summary}>
               <b>{conversation.closeReason === 'failed' ? '没有完成' : '结论'}</b>
               <p>{conversation.summary}</p>
             </div>
           ) : null}
-          {read && turns.length === 0 ? (
+          {native && status === 'closed' && !conversation.summary ? (
+            <div className={subStyles.summary}>
+              <b>{subConversationStatus(conversation)}</b>
+              <p>没有收到子对话的汇报。</p>
+            </div>
+          ) : null}
+          {read && !native && turns.length === 0 ? (
             <div className={styles.emptyTimeline}>
               <EmptyState icon={<MessageSquareDashed />} title="还没有记录">
                 子对话开始处理后，过程会出现在这里。
@@ -604,12 +661,18 @@ export function SubConversationView({
           ))}
         </div>
       </div>
-      <p className={subStyles.readOnly}>子对话里的消息由智能体之间传递，这里只能查看。</p>
+      <p className={subStyles.readOnly}>
+        {native
+          ? status === 'open'
+            ? '由 Antigravity 管理，暂不支持单独停止。'
+            : '由 Antigravity 管理，这里只保留任务和汇报记录。'
+          : '子对话里的消息由智能体之间传递，这里只能查看。'}
+      </p>
       <ConfirmDialog
         open={confirm !== null}
         onOpenChange={(open) => !open && setConfirm(null)}
-        title={confirm === 'close' ? '结束这个子对话？' : '销毁这个子对话？'}
-        confirmLabel={confirm === 'close' ? '结束' : '销毁'}
+        title={native ? '删除这条子对话记录？' : confirm === 'close' ? '结束这个子对话？' : '销毁这个子对话？'}
+        confirmLabel={native ? '删除记录' : confirm === 'close' ? '结束' : '销毁'}
         danger={confirm === 'delete'}
         onConfirm={async () => {
           if (confirm === 'close') {
@@ -618,11 +681,17 @@ export function SubConversationView({
             return
           }
           await workspaceApi.deleteSubConversation(conversation.id)
-          toast('子对话已销毁')
+          toast(native ? '子对话记录已删除' : '子对话已销毁')
           go(`/channels/${channel.id}`)
         }}
       >
-        <p>{confirm === 'close' ? '它正在做的事会停下，记录保留，可以继续查看。' : '它的记录会一起删除，无法恢复。'}</p>
+        <p>
+          {native
+            ? '只删除 NekroNXT 中的记录，Antigravity 保存的对话不受影响。'
+            : confirm === 'close'
+              ? '它正在做的事会停下，记录保留，可以继续查看。'
+              : '它的记录会一起删除，无法恢复。'}
+        </p>
       </ConfirmDialog>
     </section>
   )

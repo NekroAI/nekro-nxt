@@ -16,6 +16,7 @@ export const projectSubConversation = (record: SubConversationRecord): SubConver
   title: record.title,
   openedBy: record.openedBy,
   driver: record.driver,
+  ...(record.parentDshSessionId.startsWith('acp-') ? { engine: 'antigravity' as const } : {}),
   status: record.status,
   ...(record.closeReason === undefined ? {} : { closeReason: record.closeReason }),
   ...(record.summary === undefined ? {} : { summary: record.summary }),
@@ -112,15 +113,20 @@ export function registerSubConversationRoutes({ runtime, registerRoute, broadcas
             writeError(res, 404, 'not-found', '没有找到这个子对话。')
             return
           }
-          const read = await runtime.host.subConversationEvents(record.dshSessionId)
+          const native = record.parentDshSessionId.startsWith('acp-')
+          const read = native ? undefined : await runtime.host.subConversationEvents(record.dshSessionId)
           writeContractJson(res, 200, HostApiContracts.getSubConversationRuntime, {
             conversation: projectSubConversation(record),
+            ...(native ? { antigravity: runtime.sessions.childActivity(record) } : {}),
             runtime: projectChannelRuntime({
               channelId: record.channelId,
               agentId: record.agentId,
               episodeId: record.episodeId,
-              sessionStatus:
-                read?.live === true
+              sessionStatus: native
+                ? record.status === 'open'
+                  ? 'running'
+                  : 'idle'
+                : read?.live === true
                   ? (runtime.host.tryLiveSession(record.dshSessionId)?.status ?? 'missing')
                   : 'missing',
               pendingInjectCount: 0,

@@ -134,10 +134,14 @@ export function createSubConversationsRepository(database: DrizzleCoreDatabase) 
     },
 
     /** Records activity of an open sub-conversation; an ended one keeps what it had. */
-    touchSubConversation(input: { readonly id: SubConversationId; readonly at: number }): void {
+    touchSubConversation(input: {
+      readonly id: SubConversationId
+      readonly at: number
+      readonly model?: NonNullable<SubConversationRecord['model']>
+    }): void {
       database
         .update(subConversations)
-        .set({ lastActivityAt: input.at })
+        .set({ lastActivityAt: input.at, ...(input.model ? { model: input.model } : {}) })
         .where(and(eq(subConversations.id, input.id), eq(subConversations.status, 'open')))
         .run()
     },

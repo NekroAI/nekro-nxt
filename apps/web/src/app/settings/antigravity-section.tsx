@@ -320,7 +320,7 @@ function EngineDiagnostics() {
         )}
         <PropertyRow
           label="频道工具"
-          description="支持发送消息、查询历史和记录笔记。在智能体的「能力」中开启 NXT 工具授权可使用已启用的扩展。备用模型和子对话暂不可用。"
+          description="支持发送消息、查询历史和记录笔记。在智能体的「能力」中开启 NXT 工具授权可使用已启用的扩展。可开启原生子对话。暂不支持动态创造和备用模型。"
         />
       </PropertyList>
     </PropertyGroup>

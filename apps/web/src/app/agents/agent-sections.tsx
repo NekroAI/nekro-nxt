@@ -590,6 +590,16 @@ export function CapabilitiesSection({
           >
             <Chip tone="ok">已启用</Chip>
           </PropertyRow>
+          <PropertyRow
+            label="子对话"
+            description="由 Antigravity 并行分析任务并向主对话汇报，共用账号额度。可以查看进度和结果，暂不支持单独停止。"
+          >
+            <Switch
+              label="子对话"
+              checked={caps.subagents}
+              onCheckedChange={(checked) => setCapability('subagents', checked)}
+            />
+          </PropertyRow>
           <PropertyRow label="定时任务" tip="频道成员可以请它设置提醒和周期任务">
             <Switch
               label="定时任务"
@@ -599,7 +609,7 @@ export function CapabilitiesSection({
           </PropertyRow>
           <PropertyRow
             label="NXT 工具授权"
-            description="允许调用已启用的扩展和 MCP 工具。工具结果会发给 Google。子对话、动态创造、完整文件访问和编排模式仍不可用。"
+            description="允许调用已启用的扩展和 MCP 工具。工具结果会发给 Google。动态创造、完整文件访问和编排模式仍不可用。"
           >
             <Switch
               label="NXT 工具授权"

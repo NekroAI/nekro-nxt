@@ -103,7 +103,7 @@ export class AcpProjection {
       ...(deliveryState ? { deliveryState } : {}),
     })
   }
-  observe(update: SessionUpdate) {
+  observe(update: SessionUpdate, delegation?: string) {
     if (
       update.sessionUpdate === 'usage_update' &&
       Number.isSafeInteger(update.used) &&
@@ -119,14 +119,21 @@ export class AcpProjection {
     if (!call) {
       call = { id: `acp-${this.turn}-${this.calls.size + 1}`, done: false, wrapper: update.name === 'call_mcp_tool' }
       this.calls.set(update.toolCallId, call)
-      const name = update.name === 'read_file' || call.wrapper ? (update.name ?? 'call_mcp_tool') : 'acp_tool'
+      const name =
+        delegation !== undefined
+          ? 'invoke_subagent'
+          : update.name === 'manage_subagents'
+            ? 'manage_subagents'
+            : update.name === 'read_file' || call.wrapper
+              ? (update.name ?? 'call_mcp_tool')
+              : 'acp_tool'
       this.events.push({
         type: 'tool/call',
         turn: this.turn,
         step: 1,
         callId: call.id,
         name,
-        arguments: '{}',
+        arguments: delegation ? JSON.stringify({ role: delegation }) : '{}',
         at: Date.now(),
       })
     }

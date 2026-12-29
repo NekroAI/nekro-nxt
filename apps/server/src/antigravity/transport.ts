@@ -6,9 +6,10 @@ import { join } from 'node:path'
 import { type Readable, Writable } from 'node:stream'
 import { promisify } from 'node:util'
 import { ndJsonStream, type AgentApp, type Stream } from '@agentclientprotocol/sdk'
+import { openChildHooks, type HookReceiver } from './child-hooks.js'
 import { AcpConfigError } from './model.js'
 
-export type AcpLaunch = () => Promise<{ target: Stream | AgentApp; close: () => Promise<void> }>
+export type AcpLaunch = (receive?: HookReceiver) => Promise<{ target: Stream | AgentApp; close: () => Promise<void> }>
 const docker = promisify(execFile)
 const image = 'nxt-agy:1.6.5'
 export const toolNames = [
@@ -89,17 +90,24 @@ export function accountDockerArgs(name: string, profile: string, args: readonly 
 }
 
 // The account volume is the only writable persistent mount. Never import a host CLI, HOME or its environment.
-export const launchAntigravity: AcpLaunch = async () => {
+export const launchAntigravity: AcpLaunch = async (receive) => {
   const profile = await checkProfile()
   const name = 'nxt-acp-' + randomUUID()
   const root = await mkdtemp(join(tmpdir(), 'nxt-acp-'))
   const settings = join(root, 'settings.json')
+  const hooks = join(root, 'hooks.json')
+  let listener: Awaited<ReturnType<typeof openChildHooks>> | undefined
   try {
+    if (receive) {
+      listener = await openChildHooks(receive)
+      await writeFile(hooks, JSON.stringify(listener.config), { mode: 0o644 })
+    }
     await writeFile(settings, JSON.stringify(settingsFor([...toolNames, ...tasks])), { mode: 0o644 })
     const proc = spawn(
       'docker',
       [
         ...containerArgs(name, profile),
+        ...(listener ? ['--mount', 'type=bind,src=' + hooks + ',dst=/profile/.gemini/config/hooks.json,readonly'] : []),
         '--mount',
         'type=bind,src=' + settings + ',dst=/profile/.gemini/antigravity-cli/settings.json,readonly',
         image,
@@ -123,11 +131,13 @@ export const launchAntigravity: AcpLaunch = async () => {
           await closed
         } finally {
           clearTimeout(timeout)
+          await listener?.close()
           await rm(root, { recursive: true, force: true })
         }
       },
     }
   } catch (error) {
+    await listener?.close()
     await rm(root, { recursive: true, force: true })
     throw error
   }

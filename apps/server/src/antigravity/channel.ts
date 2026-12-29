@@ -66,6 +66,9 @@ export class AcpChannel {
       )
     return [
       communicationPolicy,
+      revision.capabilities.subagents
+        ? '需要并行分析时，可以通过 invoke_subagent 委派原生子对话。给每个子对话简短的中文任务名和必要的背景，限于分析，只用 send_message 向你汇报。等它们汇报后由你统一回复频道。'
+        : '此智能体未开启子对话，请自行处理任务。',
       sections.some((s) => s.usesReferences) ? PERSONA_REFERENCE_PROTOCOL : '',
       ...sections.map((s) => s.text),
     ]

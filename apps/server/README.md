@@ -121,7 +121,9 @@ bash scripts/antigravity.sh usage
 - [驱动](src/antigravity/driver.ts)按需启动 agy，每个活跃 Episode 使用独立的 ACP v1 连接和容器，模型探测另用一个连接。各连接共用独立账号卷，单个连接超时只关闭自己的进程。轮次结束后最多每五分钟检查一次额度。任一组剩余不超过 10%、账号失效或查询失败时提醒管理员。管理接口 `POST /api/antigravity/options` 通过空会话读取模型和思考强度，不提交推理请求。服务端新建、编辑和恢复时校验所选配置。网络或账号异常时不回退到系统登录或 DSH。
 - [频道输入](src/antigravity/channel.ts)包含人设、频道指令、笔记、成员、时间、引用、标注和唤醒原因。已授权的图片和音频在单次输入中按内容去重，合计上限 4 MiB。切换到新的 ACP 会话后，交接内容随首次输入带入。跨引擎默认直接交接最近 30 条里的已发送及已接收消息摘录和上次摘要，合计最多 6000 字符。可改用 DSH 整理完整摘要或开启全新会话。全新会话不保存交接原文，清空会话时不交接。
 - [工具](src/antigravity/tools.ts)通过回环 HTTP MCP 绑定当前 Episode，按会话轮换凭据。支持发送、结束回应、历史阅读与搜索、文本附件读取、笔记、撤回和戳一戳。[定时任务](src/antigravity/schedule.ts)按智能体权限注册，使用宿主调度器。引擎支持图片时，`asset_inspect_image` 按频道授权读取历史图片，单张最多 4 MiB。agy 容器拒绝原生文件、命令、网址操作和额外授权请求，仍可联网。
-- [宿主工具](src/index.ts)通过 `mountAcpTools` 为每个 Episode 建立独立 Cordis 上下文，只挂载工具运行时和所需服务。通过 `list_nxt_tools` 和 `call_nxt_tool` 按当前挂载清单查询和调用。默认提供频道上下文、版本和附件管理。AgentRevision 的 `acpHostTools` 默认关闭，打开后挂载已启用的扩展与 MCP 工具，并按各自授权挂载网页搜索、社区文档、语音转写、工作区文件和命令。工具返回文本，单次最多 32000 字符。命令沿用宿主工作区限制，不开放完整文件访问。子对话、动态创造、编排模式、DSH 内部压缩和备用模型不在 ACP 中执行。
+- [宿主工具](src/index.ts)通过 `mountAcpTools` 为每个 Episode 建立独立 Cordis 上下文，只挂载工具运行时和所需服务。通过 `list_nxt_tools` 和 `call_nxt_tool` 按当前挂载清单查询和调用。默认提供频道上下文、版本和附件管理。AgentRevision 的 `acpHostTools` 默认关闭，打开后挂载已启用的扩展与 MCP 工具，并按各自授权挂载网页搜索、社区文档、语音转写、工作区文件和命令。工具返回文本，单次最多 32000 字符。命令沿用宿主工作区限制，不开放完整文件访问。动态创造、编排模式、DSH 内部压缩和备用模型不在 ACP 中执行。
+- [原生子对话](src/antigravity/children.ts)由 agy 委派，沿用 AgentRevision 的 `subagents` 开关和频道子对话列表。1.6.5 在 ACP 上报告 `invoke_subagent` 工具调用，调用完成只表示已委派。每个频道容器只读挂载[生命周期 Hooks](src/antigravity/child-hooks.ts)，按本会话的 `rootConversationId` 核对归属，以创建回执关联子会话，再处理模型、上下行汇报及 `Stop`。只允许分析子会话向所属主会话汇报，不为它创建独立的频道 MCP 凭据。子对话停止由引擎管理。
+- 子对话标题、模型和最终汇报保存在 Core 子对话记录中。ACP 日志库的 `child_activity` 按记录保存脱敏的任务和最近 40 条活动，不读取 agy 的私有会话文件。删除、到期清理和清空频道时一起移除。服务重启不恢复子任务。
 - 每轮最多尝试五条不同消息。部分成功或投递不明后停止继续发送。正常结束却缺少必要回执时，最多再请求两次纠正。支持工具执行期间一次原生追加，其他输入在后续轮次处理。实测原请求可先返回 `end_turn`，驱动等追加请求也结束后再结算。[运行时](src/antigravity/projection.ts)在内存中保留近 40 轮的频道输入、工具状态、投递结果和对端报告的上下文占用。详情展示脱敏后的 NXT 输入文本（最多 16000 字符）及工具参数、结果（各最多 4096 字符），不记录 ACP 原始推理。
 - [AcpJournal](../../packages/storage-sqlite/src/acp.ts) 独占数据根的 `antigravity/sessions.sqlite`，持久化会话映射和收件箱，与 Core 一起备份和恢复。排队事件按编号从 Core 重建，已提交但未确认的请求标为 `uncertain`，不自动重放。仅当 `session/resume` 明确返回 `-32002` 时按原版本新建会话，更新映射并提醒。其他错误不自动重建或换引擎。账号卷内的登录、历史和日志需要单独管理，NXT 的备份、清除频道历史和删除智能体都不删除 Docker 卷里的记录。
 
@@ -162,13 +164,15 @@ pnpm --filter @nekro-nxt/server acp:trial options
 pnpm --filter @nekro-nxt/server acp:trial live
 pnpm --filter @nekro-nxt/server acp:trial group
 pnpm --filter @nekro-nxt/server acp:trial scenario
+pnpm --filter @nekro-nxt/server acp:trial children
 ```
 
 - `live` 在内存 SQLite 上向同一会话提交两次输入。每轮都要正确回复随机口令，且只有一条测试投递和对应的出站历史。结果包含每轮耗时 `elapsedMs` 和按调用 ID 去重的工具失败数 `failedTools`。
 - `group` 提交一次输入，随机口令只保存在文本附件里。验收检查实际投递是否引用了原消息、提及正确成员并写出附件里的口令。
 - `live` 和 `group` 接受与 `options` 相同的模型参数。默认关闭额外纠正请求。加 `--correct` 后，在应答轮次正常结束却缺少通信回执时，最多追加两次纠正请求。投递状态未知时不重试。
+- `children` 在隔离试验卷中真实调用模型，要求一个原生子对话完成验算，核对汇报、结束状态和唯一的虚构频道投递。可用 `--model` 和 `--thought-level` 选择模型与思考强度。
 - [`scenario`](tests/antigravity/scenario.ts) 完整运行提交五次 `session/prompt`。两个虚构频道同时等待观测工具。一个追加更正后只发一条，另一个停止且保留排队消息。随后重建 agy 容器和同一测试进程中的 NXT 运行时，通过 `session/resume` 恢复两条会话并轮换 MCP 凭据。收到新问题后，第二个频道按顺序处理积压消息和追问。两轮都要发回本频道的新代号。
 
 并发试验把 Core 数据和[驱动收件箱](../../packages/storage-sqlite/src/acp.ts)分开写入临时 SQLite 文件，试验退出时清理。恢复时从频道事实和已保存的标注、唤醒原因及回应义务重建排队输入，已提交但结果不明的输入标记为 `uncertain`，不自动重放。远端确认会话丢失时换用新会话，保留排队输入。离线测试另用数据库快照模拟出站已提交、ACP 尚未返回的中断窗口。
 
-容器只读挂载临时权限文件，按 [agy 权限规则](https://antigravity.google/docs/permissions/?tab=cli) 放行上述八个频道工具。`scenario` 额外放行只返回虚构编号的 `read_observation`。权限文件拒绝命令、文件和网址操作，客户端拒绝额外授权请求。容器仍可联网，试验没有验证真实频道所需的完整隔离。
+容器只读挂载临时权限文件，按 [agy 权限规则](https://antigravity.google/docs/permissions/?tab=cli) 按试验清单放行频道工具。`scenario` 额外放行只返回虚构编号的 `read_observation`。权限文件拒绝命令、文件和网址操作，客户端拒绝额外授权请求。容器仍可联网，试验没有验证真实频道所需的完整隔离。

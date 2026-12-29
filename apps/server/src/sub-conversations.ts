@@ -57,6 +57,7 @@ export interface SubConversationManagerOptions {
   readonly store: SubConversationStore
   /** Where DSH keeps session logs; ended sub-conversations are removed from it. */
   readonly sessionsRoot: string
+  readonly removeAcpLog?: (id: SubConversationId) => void
   /** The channel conversation of a live root session; undefined for anything else. */
   readonly ownerOf: (parentSessionId: string) => SubConversationOwner | undefined
   readonly retention: () => SubConversationRetention
@@ -401,6 +402,8 @@ export class SubConversationManager {
     const record = this.#options.store.getSubConversation(id)
     if (!record) throw new SubConversationError('没有找到这个子对话。')
     if (record.status !== 'open') return record
+    if (record.parentDshSessionId.startsWith('acp-'))
+      throw new SubConversationError('Antigravity 暂不支持单独结束子对话。')
     const closed = this.#close(record, 'closed-by-admin')
     await this.#release(record)
     return closed
@@ -414,12 +417,13 @@ export class SubConversationManager {
   }
 
   /**
-   * Scripted ones still marked open after a restart were cut off mid-run; nothing can resume them. Model-driven ones
-   * stay open: DSH resumes them when a message arrives.
+   * Scripted ones still marked open after a restart were cut off mid-run; nothing can resume them. Native Antigravity children are scoped to the old peer.
+   * DSH model-driven ones stay open: DSH resumes them when a message arrives.
    */
   closeInterrupted(): void {
     for (const record of this.#options.store.listSubConversations({ status: 'open' })) {
-      if (record.driver === 'script') this.#close(record, 'failed', 'NekroNXT 重启时这个子对话还没有完成。')
+      if (record.parentDshSessionId.startsWith('acp-')) this.#close(record, 'conversation-ended')
+      else if (record.driver === 'script') this.#close(record, 'failed', 'NekroNXT 重启时这个子对话还没有完成。')
     }
   }
 
@@ -474,6 +478,7 @@ export class SubConversationManager {
 
   /** DSH has no delete; the session directory of an ended, unloaded sub-conversation is removed directly. */
   async #removeLog(record: SubConversationRecord): Promise<void> {
+    if (record.parentDshSessionId.startsWith('acp-')) return this.#options.removeAcpLog?.(record.id)
     if (this.#options.context.agents.get(SessionId(record.dshSessionId)) !== undefined) {
       throw new SubConversationError('这个子对话还在运行，稍后再销毁。')
     }

@@ -185,3 +185,50 @@ test('keeps ended sub-conversations for the chosen time', async ({ page }) => {
   await expect.poll(fixture.retention).toBe('30d')
   expect(fixture.failures).toEqual([])
 })
+
+for (const width of [375, 1440]) {
+  test('shows native Antigravity delegation and reports at ' + width + 'px', async ({ page }) => {
+    const fixture = await install(page)
+    await page.setViewportSize({ width, height: 920 })
+    const id = conversations[0]!.id
+    const conversation: SubConversation = {
+      ...conversations[0]!,
+      engine: 'antigravity',
+      model: { provider: 'nxt:acp:antigravity', model: '示例分析模型' },
+    }
+    let ended = false
+    await page.route('**/api/sub-conversations/' + id + '/runtime', (route) => {
+      const current: SubConversation = ended
+        ? {
+            ...conversation,
+            status: 'closed',
+            closeReason: 'completed',
+            closedAt: at + 2000,
+            summary: '建议先开展小规模试验。',
+          }
+        : conversation
+      return route.fulfill({
+        json: {
+          conversation: current,
+          runtime: { ...runtimeOf(current).runtime, turns: [] },
+          antigravity: {
+            task: '评估活动计划并给出一条建议。',
+            events: ended ? [{ kind: 'report', at: at + 2000, text: current.summary }] : [],
+          },
+        },
+      })
+    })
+    await page.goto('/channels/' + targetChannelId + '/conversations/' + id)
+    await expect(page.getByText('评估活动计划并给出一条建议。')).toBeVisible()
+    await expect(page.getByText(/示例分析模型/u)).toBeVisible()
+    await expect(page.getByRole('button', { name: '结束', exact: true })).toHaveCount(0)
+    await expect(page.getByText('正在处理', { exact: true })).toBeVisible()
+    ended = true
+    await expect(page.getByText('建议先开展小规模试验。')).toBeVisible({ timeout: 12000 })
+    await expect(page.getByRole('button', { name: '删除记录', exact: true })).toBeVisible()
+    await expect(page.getByText(/^已完成(?:\s*·|$)/u).first()).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await page.screenshot({ path: '.local/agy-children/child-' + width + '.png', animations: 'disabled' })
+    expect(fixture.failures).toEqual([])
+  })
+}

@@ -108,7 +108,7 @@ export function AgentCreate() {
           ? {
               ...draft.capabilities,
               webSearch: !!draft.capabilities.acpHostTools && draft.capabilities.webSearch,
-              subagents: false,
+              subagents: draft.capabilities.subagents,
               communityDocs: !!draft.capabilities.acpHostTools && draft.capabilities.communityDocs,
               dynamicCreation: false,
               developmentShell: !!draft.capabilities.acpHostTools && draft.capabilities.developmentShell,

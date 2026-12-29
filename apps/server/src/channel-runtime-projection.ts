@@ -33,6 +33,8 @@ const TOOL_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   finish_channel_turn: '结束本轮处理',
   web_search: '网页搜索',
   web_fetch: '获取网页',
+  invoke_subagent: '委派子对话',
+  manage_subagents: '管理子对话',
   conversation_open: '开启子对话',
   conversation_send: '子对话传话',
   conversation_close: '结束子对话',

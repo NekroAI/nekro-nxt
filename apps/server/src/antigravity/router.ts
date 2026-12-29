@@ -4,7 +4,7 @@ import { client, RequestError, type ClientConnection } from '@agentclientprotoco
 import { SessionModelUnavailableError, type AgentSessionDriver } from '@nekro-nxt/channel-runtime'
 import { ANTIGRAVITY_ENGINE, type ChannelId, type HostApiRequest, type HostApiResponse } from '@nekro-nxt/contracts'
 import type { AgentModelSelection, AssetService } from '@nekro-nxt/core'
-import type { SqliteCoreRepository } from '@nekro-nxt/storage-sqlite'
+import type { SqliteCoreRepository, SubConversationRecord } from '@nekro-nxt/storage-sqlite'
 import type { AgentImageDiagnostics, ChannelMemberRelations } from '../session-image-context.js'
 import { readCompactionSettings } from '../compaction-settings.js'
 import { AntigravityAccount } from './account.js'
@@ -89,8 +89,8 @@ export class SessionRouter implements AgentSessionDriver {
     if (old) await this.stop(old)
     await this.retiring.get(key)
     if (this.disposed || this.changingAccount) throw new AcpConfigError('服务正在切换。')
-    const transport = await this.launch()
     let driver: AcpDriver | undefined
+    const transport = await this.launch(key === 'catalog' ? undefined : (event) => driver?.hook(event) ?? false)
     const app = client()
       .onNotification('session/update', ({ params }) => driver?.observe(params))
       .onRequest('session/request_permission', () => ({ outcome: { outcome: 'cancelled' } }))
@@ -146,6 +146,13 @@ export class SessionRouter implements AgentSessionDriver {
         image: !!capabilities.promptCapabilities?.image,
         audio: !!capabilities.promptCapabilities?.audio,
       }
+      connection.signal.addEventListener(
+        'abort',
+        () => {
+          for (const session of peer.driver.sessions.values()) session.children.close()
+        },
+        { once: true },
+      )
       this.peers.set(key, peer)
       return peer
     } catch (error) {
@@ -183,7 +190,7 @@ export class SessionRouter implements AgentSessionDriver {
       this.runningChecks.size ||
       this.opening ||
       [...this.peers.values()].some((peer) =>
-        [...peer.driver.sessions.values()].some((s) => !!s.draining || !!s.active),
+        [...peer.driver.sessions.values()].some((s) => !!s.draining || !!s.active || s.children.busy),
       )
     ) {
       throw new AcpConfigError('Antigravity 正在工作，请等当前任务结束再试。')
@@ -428,10 +435,19 @@ export class SessionRouter implements AgentSessionDriver {
       await peer.close()
     }
   }
-  purge(channel: ChannelId) {
+  childActivity(record: SubConversationRecord) {
+    return this.existingJournal()?.readChild(record.id, record.episodeId)
+  }
+  forgetChild(id: SubConversationRecord['id']) {
+    this.existingJournal()?.forgetChild(id)
+  }
+  private existingJournal() {
     const file = join(this.root, 'antigravity', 'sessions.sqlite')
-    if (!this.journal && existsSync(file)) this.journal = new AcpJournal(file, this.repository)
-    this.journal?.purge(channel)
+    if (!this.disposed && !this.journal && existsSync(file)) this.journal = new AcpJournal(file, this.repository)
+    return this.disposed ? undefined : this.journal
+  }
+  purge(channel: ChannelId) {
+    this.existingJournal()?.purge(channel)
   }
   async dispose() {
     this.disposed = true

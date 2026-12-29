@@ -12,6 +12,8 @@ flow: extensions
 
 ## 打开
 
+动态创造需要使用 DSH。Antigravity 暂不支持动态创造，可以在[能力与授权](../agents/abilities.md)中授权使用已启用的扩展。
+
 在智能体资料页的「能力」里打开「动态创造」，改完点页面底部的“保存”。新建的智能体默认关着。
 
 ![「动态创造」和「扩展自主权」](shot:extensions-autonomy)

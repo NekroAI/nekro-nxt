@@ -45,6 +45,7 @@ for (const width of [375, 1440]) {
       await page.goto('/agents/new')
       await page.getByRole('textbox', { name: '名称', exact: true }).fill('观星社')
       await page.getByRole('radio', { name: 'Antigravity' }).click()
+      await expect(page.getByText('Antigravity 暂不支持动态创造。', { exact: false })).toBeVisible()
       await expect(page.getByText('连接失败', { exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: '创建并开始对话' })).toBeDisabled()
       failed = false
@@ -52,9 +53,15 @@ for (const width of [375, 1440]) {
       await expect(page.getByRole('slider', { name: '思考强度' })).toBeVisible()
       await page.getByRole('button', { name: '低', exact: true }).click()
       await expect(page.getByRole('button', { name: '创建并开始对话' })).toBeEnabled()
-      await page.getByRole('radiogroup', { name: '运行引擎' }).scrollIntoViewIfNeeded()
+      await page
+        .getByText('Antigravity 暂不支持动态创造。', { exact: false })
+        .evaluate((el) => el.scrollIntoView({ block: 'center' }))
       await page.screenshot({ path: '.local/antigravity-' + width + '.png', animations: 'disabled' })
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      const children = page.getByRole('switch', { name: '子对话', exact: true })
+      await expect(children).toHaveAttribute('aria-checked', 'true')
+      await children.click()
+      await expect(children).toHaveAttribute('aria-checked', 'false')
       const permission = page.getByRole('switch', { name: 'NXT 工具授权' })
       await expect(permission).toHaveAttribute('aria-checked', 'false')
       await permission.click()
@@ -71,7 +78,7 @@ for (const width of [375, 1440]) {
         .toMatchObject({
           model: { provider: ANTIGRAVITY_ENGINE, model: '星图', reasoningEffort: 'low' },
           displayName: '观星社',
-          capabilities: { acpHostTools: true, fileTools: true, developmentShell: false },
+          capabilities: { subagents: false, acpHostTools: true, fileTools: true, developmentShell: false },
         })
       let revised: unknown
       await page.route('**/api/agents/*/revision', (route) => {
@@ -84,6 +91,7 @@ for (const width of [375, 1440]) {
       await expect(page.getByRole('slider', { name: '思考强度' })).toBeVisible()
       await page.getByRole('radio', { name: 'DSH', exact: true }).click()
       await expect(page.getByText('独立账号', { exact: true })).toHaveCount(0)
+      await expect(page.getByText('Antigravity 暂不支持动态创造。', { exact: false })).toHaveCount(0)
       await page.getByRole('radio', { name: 'Antigravity' }).click()
       await expect(page.getByRole('slider', { name: '思考强度' })).toBeVisible()
       await page.getByRole('button', { name: '保存', exact: true }).last().click()

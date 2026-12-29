@@ -17,6 +17,7 @@ import type { AcpChannel } from './channel.js'
 export type AcpPort = Pick<ChannelRuntime, 'retractChannelMessage' | 'nudgeChannelMember'> &
   Pick<AgentCommunicationPort, 'sendMessage'> & {
     secrets?: Pick<SecretRegistry, 'containsValue' | 'redact'>
+    childrenChanged?: () => void
     mountTools?: DshHostRuntime['mountAcpTools']
     schedule?: Parameters<typeof registerSchedule>[2]
   }

@@ -1,3 +1,5 @@
+import { AcpChildren } from './children.js'
+import type { ChildHook } from './child-hooks.js'
 import { RequestError } from '@agentclientprotocol/sdk'
 import type { ClientContext, NewSessionRequest, SessionNotification, StopReason } from '@agentclientprotocol/sdk'
 import type { AgentSessionDriver, SendMessageResult } from '@nekro-nxt/channel-runtime'
@@ -33,6 +35,7 @@ type ActiveTurn = {
 type Session = {
   owner: Opening
   remote: string
+  children: AcpChildren
   settings: Awaited<ReturnType<typeof configureSession>>
   bridge: Awaited<ReturnType<typeof openBridge>>
   tools: Awaited<ReturnType<NonNullable<AcpPort['mountTools']>>> | undefined
@@ -78,13 +81,22 @@ export class AcpDriver implements AgentSessionDriver {
     private readonly afterTurn?: (failure?: Error) => void,
   ) {}
 
+  hook(event: ChildHook) {
+    const session = [...this.sessions.values()].find((s) => s.remote === event.rootConversationId && !s.closed)
+    if (
+      !session ||
+      (!session.active && event.hookEventName === 'PreToolUse' && event.conversationId === session.remote)
+    )
+      return false
+    return session.children.hook(event)
+  }
   observe({ sessionId, update }: SessionNotification) {
     const session = [...this.sessions.values()].find((s) => s.remote === sessionId && !s.closed)
     if (!session) return
     const kind = update.sessionUpdate
     this.updates.set(kind, (this.updates.get(kind) ?? 0) + 1)
     if (!session.active && update.sessionUpdate !== 'usage_update') return
-    session.projection.observe(update)
+    session.projection.observe(update, session.children.observe(update))
     if (kind === 'tool_call' || kind === 'tool_call_update' || kind === 'usage_update')
       this.changed(session.owner.channelId)
     if (!session.active) return
@@ -161,6 +173,7 @@ export class AcpDriver implements AgentSessionDriver {
       this.sessions.set(id, {
         owner: input,
         remote,
+        children: new AcpChildren(input, remote, this.channel.repository, this.journal, this.port),
         settings,
         bridge,
         tools,
@@ -487,6 +500,7 @@ export class AcpDriver implements AgentSessionDriver {
     } finally {
       s.closed = true
       await s.draining
+      s.children.close()
       this.sessions.delete(id)
       await s.bridge.close()
       await s.tools?.close()

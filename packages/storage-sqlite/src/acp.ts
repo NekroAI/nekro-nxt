@@ -2,6 +2,9 @@ import { DatabaseSync } from 'node:sqlite'
 import type { AgentSessionDriver } from '@nekro-nxt/channel-runtime'
 import { isSessionCompatibleRevision } from '@nekro-nxt/channel-runtime'
 import {
+  AntigravityChildActivitySchema,
+  type AntigravityChildActivity,
+  type SubConversationId,
   AdmissionIdSchema,
   AgentRevisionIdSchema,
   ChannelEventIdSchema,
@@ -31,11 +34,30 @@ export class AcpJournal {
         id TEXT PRIMARY KEY, episode TEXT NOT NULL REFERENCES sessions(episode), events TEXT NOT NULL, context TEXT NOT NULL,
         state TEXT NOT NULL CHECK(state IN ('queued','submitted','completed','cancelled','uncertain'))
       );
+      CREATE TABLE IF NOT EXISTS child_activity(
+        id TEXT PRIMARY KEY, episode TEXT NOT NULL REFERENCES sessions(episode) ON DELETE CASCADE, detail TEXT NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS inbox_episode_state ON inbox(episode,state);
       UPDATE inbox SET state='uncertain' WHERE state='submitted';
     `)
   }
 
+  saveChild(id: SubConversationId, episode: EpisodeId, detail: AntigravityChildActivity) {
+    this.db
+      .prepare(
+        'INSERT INTO child_activity(id,episode,detail) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET detail=excluded.detail WHERE episode=excluded.episode',
+      )
+      .run(id, episode, JSON.stringify(AntigravityChildActivitySchema.parse(detail)))
+  }
+  readChild(id: SubConversationId, episode: EpisodeId) {
+    const data = this.db.prepare('SELECT detail FROM child_activity WHERE id=? AND episode=?').get(id, episode)?.[
+      'detail'
+    ]
+    return typeof data === 'string' ? AntigravityChildActivitySchema.parse(JSON.parse(data)) : undefined
+  }
+  forgetChild(id: SubConversationId) {
+    this.db.prepare('DELETE FROM child_activity WHERE id=?').run(id)
+  }
   purge(channel: ChannelId) {
     this.db.prepare('DELETE FROM inbox WHERE episode IN (SELECT episode FROM sessions WHERE channel=?)').run(channel)
     this.db.prepare('DELETE FROM sessions WHERE channel=?').run(channel)

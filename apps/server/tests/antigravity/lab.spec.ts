@@ -64,7 +64,9 @@ function fixture(script?: Script) {
       if (!mcp || !('type' in mcp) || mcp.type !== 'http') throw new Error('Expected HTTP MCP')
       if (!script)
         expect(params._meta).toEqual({
-          antigravity: { systemPrompt: { append: communicationPolicy + '\n' + persona } },
+          antigravity: {
+            systemPrompt: { append: communicationPolicy + '\n此智能体未开启子对话，请自行处理任务。\n' + persona },
+          },
         })
       const sessionId = 'test-' + sessionSequence++
       endpoints.set(sessionId, mcp)

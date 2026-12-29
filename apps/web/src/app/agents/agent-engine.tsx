@@ -130,7 +130,10 @@ export function EnginePicker({
   return (
     <>
       <PropertyList>
-        <PropertyRow label="运行引擎">
+        <PropertyRow
+          label="运行引擎"
+          description={acp ? 'Antigravity 暂不支持动态创造。已启用的扩展可在「能力」中授权使用。' : undefined}
+        >
           <Segmented
             label="运行引擎"
             value={acp ? 'acp' : 'dsh'}

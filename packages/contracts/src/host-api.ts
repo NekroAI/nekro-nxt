@@ -1438,6 +1438,25 @@ export const MessagePacingSettingsSchema = z.object({ pacing: MessagePacingSchem
  * for a separate piece of work, and the host opens scripted ones to check creation candidates. It has its own log
  * and context, and is shown under its channel.
  */
+export const AntigravityChildActivitySchema = z
+  .object({
+    task: z.string().max(4000),
+    model: z.string().max(160).optional(),
+    events: z
+      .array(
+        z
+          .object({
+            at: z.number().int().nonnegative(),
+            kind: z.enum(['report', 'instruction', 'tool', 'failed']),
+            text: z.string().max(4000),
+          })
+          .strict(),
+      )
+      .max(40),
+  })
+  .strict()
+export type AntigravityChildActivity = z.output<typeof AntigravityChildActivitySchema>
+
 export const SubConversationSchema = z
   .object({
     id: SubConversationIdSchema,
@@ -1449,6 +1468,7 @@ export const SubConversationSchema = z
     openedBy: z.enum(['agent', 'host']),
     /** `model`: the agent's model talks in it; `script`: the host plays fixed tool calls. */
     driver: z.enum(['model', 'script']),
+    engine: z.literal('antigravity').optional(),
     status: z.enum(['open', 'closed']),
     closeReason: z.enum(['completed', 'closed-by-agent', 'closed-by-admin', 'failed', 'conversation-ended']).optional(),
     /** What it handed back to the channel's conversation when it ended. */
@@ -4144,7 +4164,13 @@ export const HostApiContracts = {
     params: subConversationParam,
     request: NoRequestBodySchema,
     // Read from memory while it runs and from its stored log after it ended.
-    response: z.object({ conversation: SubConversationSchema, runtime: ChannelRuntimeProjectionSchema }).strict(),
+    response: z
+      .object({
+        conversation: SubConversationSchema,
+        runtime: ChannelRuntimeProjectionSchema,
+        antigravity: AntigravityChildActivitySchema.optional(),
+      })
+      .strict(),
     error: HostApiErrorSchema,
   }),
   closeSubConversation: defineContract({
