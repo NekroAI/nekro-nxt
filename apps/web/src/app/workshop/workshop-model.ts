@@ -1,6 +1,11 @@
-import type { HostApiResponse } from '@nekro-nxt/contracts'
+import { ANTIGRAVITY_ENGINE, type HostApiResponse } from '@nekro-nxt/contracts'
 import type { Tone } from '../../ui-kit/index.js'
-import type { LocalExtensionSummary } from '../../product-runtime.js'
+import type { AgentSummary, LocalExtensionSummary } from '../../product-runtime.js'
+
+// Switching engines preserves the DSH permission, but Antigravity cannot author extensions.
+export const supportsCreation = (agent: AgentSummary) => agent.modelRef?.provider !== ANTIGRAVITY_ENGINE
+export const canCreateInChannel = (agent: AgentSummary) =>
+  supportsCreation(agent) && agent.capabilities.dynamicCreation && agent.channels[0] !== undefined
 
 export type AuthoringTask = HostApiResponse<'snapshot'>['authoringTasks'][number]
 export type AuthoringAttempt = NonNullable<AuthoringTask['candidateAttempt']>

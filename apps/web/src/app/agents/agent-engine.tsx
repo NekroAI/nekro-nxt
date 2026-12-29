@@ -140,7 +140,7 @@ export function EnginePicker({
   return (
     <>
       <PropertyList>
-        <PropertyRow label="运行引擎" description={acp ? 'Antigravity 暂不支持动态创造。' : undefined}>
+        <PropertyRow label="运行引擎">
           <Segmented
             label="运行引擎"
             value={acp ? 'acp' : 'dsh'}
@@ -151,8 +151,14 @@ export function EnginePicker({
             ]}
           />
         </PropertyRow>
-        {acp && (
-          <>
+      </PropertyList>
+      {acp && (
+        <>
+          <Banner tone="warn">
+            <strong>Antigravity 暂不支持动态创造。</strong>
+            如需在频道中创建或修改扩展，请选择 DSH。
+          </Banner>
+          <PropertyList>
             <PropertyRow
               label="主模型"
               badge={model && options?.image ? <Chip tone="ok">支持视觉</Chip> : undefined}
@@ -198,9 +204,9 @@ export function EnginePicker({
                 />
               </PropertyRow>
             )}
-          </>
-        )}
-      </PropertyList>
+          </PropertyList>
+        </>
+      )}
       {acp && error && <Banner tone="warn">{error}</Banner>}
     </>
   )

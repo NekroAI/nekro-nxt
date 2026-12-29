@@ -30,6 +30,8 @@ import { McpServerDialog } from './mcp-dialog.js'
 import { TaskView } from './task-view.js'
 import {
   TASK_GROUP_LABEL,
+  canCreateInChannel,
+  supportsCreation,
   extensionUsage,
   isTaskOpen,
   sortTasks,
@@ -368,7 +370,8 @@ function Start({ onImport, onAddMcp }: { readonly onImport: () => void; readonly
   const agents = useProductStore((state) => state.agents)
   const ui = useProductRuntime().uiStore
   const navigate = useGo()
-  const creators = agents.filter((agent) => agent.capabilities.dynamicCreation && agent.channels[0] !== undefined)
+  const creators = agents.filter(canCreateInChannel)
+  const candidate = agents.find(supportsCreation)
   const first = creators[0]
   const ask = (request: string, channelId: string | undefined) => {
     if (!channelId) return
@@ -379,7 +382,7 @@ function Start({ onImport, onAddMcp }: { readonly onImport: () => void; readonly
     <MainContent width="readable">
       <div className={styles.start}>
         <EmptyState icon={<Hammer size={22} />} title="让智能体为你做新能力">
-          在频道里告诉智能体你想要什么，它会写好扩展；试用满意后保存到这里。
+          在频道里告诉智能体你想做什么。试用满意后，把扩展保存到这里。
         </EmptyState>
         <div className={styles.examples}>
           {EXAMPLES.map((example) => (
@@ -413,9 +416,12 @@ function Start({ onImport, onAddMcp }: { readonly onImport: () => void; readonly
             </div>
           ) : (
             <div className={styles.creators}>
-              <span className={styles.faint}>还没有智能体开启“动态创造”</span>
-              <Button size="small" onClick={() => navigate(agents[0] ? `/agents/${agents[0].id}` : '/agents/new')}>
-                {agents[0] ? '去开启' : '新建智能体'}
+              <span className={styles.faint}>请选择使用 DSH 的智能体，开启动态创造并绑定频道。</span>
+              <Button
+                size="small"
+                onClick={() => navigate(candidate ? `/agents/${candidate.id}#profile-capabilities` : '/agents/new')}
+              >
+                {candidate ? '设置智能体' : '新建智能体'}
               </Button>
             </div>
           )}

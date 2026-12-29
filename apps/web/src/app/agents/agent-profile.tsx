@@ -1,4 +1,4 @@
-import { useAgentEngine } from './agent-engine.js'
+import { isAntigravity, useAgentEngine } from './agent-engine.js'
 import { History, MessagesSquare, MoreHorizontal, Pencil, Share2, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
@@ -154,6 +154,8 @@ export function AgentProfile({ agent }: { readonly agent: AgentSummary }) {
   const engine = useAgentEngine(draft, update, models)
   const changes = draftChanges(base, draft)
   const [saving, setSaving] = useState(false)
+  const [confirmSwitch, setConfirmSwitch] = useState(false)
+  const losesCreation = engine.acp && !isAntigravity(base.modelKey) && base.capabilities.dynamicCreation
   const [saveError, setSaveError] = useState('')
   const [editingPersona, setEditingPersona] = useState(false)
   const [renaming, setRenaming] = useState(false)
@@ -178,7 +180,7 @@ export function AgentProfile({ agent }: { readonly agent: AgentSummary }) {
   const owned = channels.filter((channel) => channel.agentId === agent.id)
   const model = models.find((item) => agentModelKey(item) === base.modelKey)
 
-  const save = async () => {
+  const save = async (confirmed = false) => {
     const chosen = engine.model
     const vision = models.find((item) => agentModelKey(item) === draft.visionKey)
     if (!draft.name.trim()) {
@@ -188,6 +190,10 @@ export function AgentProfile({ agent }: { readonly agent: AgentSummary }) {
     const candidatesProblem = subConversationModelsProblem(draft.subConversationModels) ?? fallbackModelsProblem(draft)
     if (candidatesProblem !== undefined) {
       setSaveError(candidatesProblem)
+      return
+    }
+    if (losesCreation && chosen && !confirmed) {
+      setConfirmSwitch(true)
       return
     }
     setSaving(true)
@@ -375,6 +381,20 @@ export function AgentProfile({ agent }: { readonly agent: AgentSummary }) {
         />
       </div>
 
+      <ConfirmDialog
+        open={confirmSwitch}
+        onOpenChange={setConfirmSwitch}
+        title="切换后将无法使用动态创造"
+        confirmLabel="切换到 Antigravity 并保存"
+        onConfirm={() => save(true)}
+      >
+        <p>「{agent.name}」已开启动态创造。切换后，它在所有绑定频道中都无法创建或修改扩展。</p>
+        <p>
+          {draft.capabilities.dynamicCreation
+            ? '切回 DSH 后可继续使用动态创造。'
+            : '你也关闭了动态创造。切回 DSH 后需重新开启。'}
+        </p>
+      </ConfirmDialog>
       <BindDialog intent={bindIntent} onClose={() => setBindIntent(null)} />
       <RestoreDialog agent={agent} open={restoreOpen} onOpenChange={setRestoreOpen} blocked={changes.length > 0} />
       <PersonaPublishDialog agent={agent} open={sharing} onOpenChange={setSharing} />

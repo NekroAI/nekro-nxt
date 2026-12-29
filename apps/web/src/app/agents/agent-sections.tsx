@@ -590,6 +590,9 @@ export function CapabilitiesSection({
           >
             <Chip tone="ok">已启用</Chip>
           </PropertyRow>
+          <PropertyRow label="动态创造" description="在频道里制作新工具和页面。">
+            <Chip tone="warn">暂不支持</Chip>
+          </PropertyRow>
           <PropertyRow label="子对话" description="可并行分析任务，共用账号额度。暂不支持单独停止。">
             <Switch
               label="子对话"

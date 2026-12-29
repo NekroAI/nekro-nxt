@@ -67,6 +67,7 @@ import { useProductApi } from '../model/store.js'
 import {
   CONTRIBUTION_PLACE,
   SLUG_PATTERN,
+  canCreateInChannel,
   contributionParts,
   extensionUsage,
   hasAgentLayer,
@@ -170,9 +171,8 @@ export function ExtensionView({ extension }: { readonly extension: LocalExtensio
   }
   // Revising goes through an agent that can create: the one that made it, or else the first one with a channel.
   const reviser =
-    agents.find(
-      (agent) => agent.id === extension.createdByAgentId && agent.capabilities.dynamicCreation && agent.channels[0],
-    ) ?? agents.find((agent) => agent.capabilities.dynamicCreation && agent.channels[0] !== undefined)
+    agents.find((agent) => agent.id === extension.createdByAgentId && canCreateInChannel(agent)) ??
+    agents.find(canCreateInChannel)
 
   return (
     <MainContent>

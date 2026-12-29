@@ -1,6 +1,13 @@
 import { expect, test } from '@playwright/test'
 import { ANTIGRAVITY_ENGINE, HostApiContracts } from '@nekro-nxt/contracts'
-import { productSnapshot, targetAgentId } from './fixtures/product-quality.js'
+import {
+  productSnapshot,
+  sourceAgentId,
+  sourceChannelId,
+  summaryExtensionId,
+  summaryRevisionId,
+  targetAgentId,
+} from './fixtures/product-quality.js'
 import { installSnapshotHealthRoutes } from './fixtures/host-release.js'
 import { installWorkspaceRoutes } from './fixtures/workspace.js'
 
@@ -10,6 +17,7 @@ for (const width of [375, 1440]) {
     async ({ page }) => {
       const errors: string[] = []
       page.on('pageerror', (e) => errors.push(e.message))
+      if (width === 1440) await page.addInitScript(() => localStorage.setItem('nekro-nxt.theme', 'dark'))
       await page.setViewportSize({ width, height: 920 })
       await installSnapshotHealthRoutes(page, productSnapshot)
       await installWorkspaceRoutes(page, () => productSnapshot)
@@ -50,7 +58,9 @@ for (const width of [375, 1440]) {
       await page.goto('/agents/new')
       await page.getByRole('textbox', { name: '名称', exact: true }).fill('观星社')
       await page.getByRole('radio', { name: 'Antigravity' }).click()
-      await expect(page.getByText('Antigravity 暂不支持动态创造。', { exact: false })).toBeVisible()
+      const warning = page.getByRole('alert').filter({ hasText: 'Antigravity 暂不支持动态创造。' })
+      await expect(warning).toBeVisible()
+      await expect(page.locator('#profile-capabilities').getByText('暂不支持', { exact: true })).toBeVisible()
       await expect(page.getByText('尚未登录，请先登录 Antigravity。', { exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: '创建并开始对话' })).toBeDisabled()
       failed = false
@@ -101,8 +111,26 @@ for (const width of [375, 1440]) {
       await expect(page.getByText('Antigravity 暂不支持动态创造。', { exact: false })).toHaveCount(0)
       await page.getByRole('radio', { name: 'Antigravity' }).click()
       await expect(page.getByRole('slider', { name: '思考强度' })).toBeVisible()
-      await page.getByRole('button', { name: '保存', exact: true }).last().click()
+      await expect(warning).toBeVisible()
+      const save = page.getByRole('button', { name: '保存', exact: true }).last()
+      await save.click()
+      const dialog = page.getByRole('dialog', { name: '切换后将无法使用动态创造' })
+      await expect(dialog).toContainText('所有绑定频道')
+      await expect(dialog).toContainText('切回 DSH 后可继续使用动态创造')
+      await page.screenshot({ path: '.local/agy-copy/switch-' + width + '.png', animations: 'disabled' })
+      await dialog.getByRole('button', { name: '取消' }).click()
+      await expect(dialog).toHaveCount(0)
+      expect(revised).toBeUndefined()
+      await save.click()
+      await dialog.getByRole('button', { name: '切换到 Antigravity 并保存' }).click()
       await expect.poll(() => revised).toMatchObject({ model: { provider: ANTIGRAVITY_ENGINE, model: '星图' } })
+      revised = undefined
+      await page.goto('/agents/' + sourceAgentId)
+      await page.getByRole('radio', { name: 'Antigravity' }).click()
+      await expect(page.getByRole('slider', { name: '思考强度' })).toBeVisible()
+      await save.click()
+      await expect.poll(() => revised).toMatchObject({ model: { provider: ANTIGRAVITY_ENGINE } })
+      await expect(dialog).toHaveCount(0)
       expect(errors).toEqual([])
     },
   )
@@ -246,5 +274,65 @@ test('shows previous Antigravity results while checking and removes them on fail
   finishOptions()
   await expect(page.getByText('无法读取模型，请重试。')).toBeVisible()
   await expect(model).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('only offers extension creation and revision in channels with a capable DSH agent', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  const snapshot = structuredClone(productSnapshot)
+  const original = snapshot.agents.find((agent) => agent.id === targetAgentId)!
+  original.model = { provider: ANTIGRAVITY_ENGINE, model: '星图' }
+  const other = snapshot.agents.find((agent) => agent.id === sourceAgentId)!
+  const extensions = snapshot.extensions
+  snapshot.extensions = []
+  snapshot.dynamic = []
+  await installSnapshotHealthRoutes(page, snapshot)
+  await installWorkspaceRoutes(page, () => snapshot)
+  await page.route('**/api/snapshot', (route) => route.fulfill({ json: snapshot }))
+  await page.goto('/workshop')
+  await expect(page.getByRole('button', { name: '设置智能体' })).toBeVisible()
+  await expect(page.getByText('可以创造的智能体')).toHaveCount(0)
+  await page.screenshot({ path: '.local/agy-copy/start.png', animations: 'disabled' })
+  await page.getByRole('button', { name: '设置智能体' }).click()
+  await expect(page).toHaveURL(new RegExp('/agents/' + sourceAgentId + '#profile-capabilities$'))
+  snapshot.extensions = extensions
+  await page.route('**/api/extensions/' + summaryExtensionId + '/lineage', (route) =>
+    route.fulfill({
+      json: {
+        lines: [
+          {
+            extensionId: summaryExtensionId,
+            displayName: '群聊摘要',
+            nodes: [
+              {
+                extensionId: summaryExtensionId,
+                revisionId: summaryRevisionId,
+                label: 'v2',
+                origin: 'authored',
+                current: true,
+                createdAt: 1_725_000_000_000,
+                releaseNumbers: [],
+                kept: false,
+                protectedBy: 'installed',
+              },
+            ],
+          },
+        ],
+      },
+    }),
+  )
+  const versions = '/workshop/extensions/' + summaryExtensionId + '?tab=versions'
+  await page.goto(versions)
+  const revise = page.getByRole('button', { name: '让智能体在此基础上修改' })
+  await expect(page.getByRole('button', { name: '从这里分支' })).toBeVisible()
+  await expect(revise).toHaveCount(0)
+  other.capabilities.dynamicCreation = true
+  await page.goto(versions)
+  await expect(revise).toBeVisible()
+  await revise.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: '.local/agy-copy/revise.png', animations: 'disabled' })
+  await revise.click()
+  await expect(page).toHaveURL(new RegExp('/channels/' + sourceChannelId + '$'))
   expect(errors).toEqual([])
 })
