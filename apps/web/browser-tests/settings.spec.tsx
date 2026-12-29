@@ -2208,7 +2208,7 @@ test.describe('settings space', () => {
     const { page, errors } = await open('/settings/addons/speech')
     try {
       const settings = page.getByRole('region', { name: '云端设置' })
-      await expect(settings).toContainText('在「设置 → 模型」添加 OpenAI 兼容的供应商后，可以在这里选择')
+      await expect(settings).toContainText('在「设置 → 运行引擎 → DSH」添加 OpenAI 兼容的供应商后，可以在这里选择')
       await expect(settings.getByRole('combobox', { name: '云端语音识别的供应商' })).toHaveCount(0)
       await expect(settings.getByRole('textbox', { name: '云端语音识别的模型' })).toBeDisabled()
       await expect(settings.getByRole('button', { name: '清除' })).toHaveCount(0)
