@@ -665,8 +665,8 @@ export class UnrecoverableSessionError extends Error {
 }
 
 /**
- * The Episode's Agent Revision names a model provider this host no longer runs, so its Session cannot be resumed.
- * Recovery hands the Episode off to the agent's current Revision; the history stays where it was.
+ * The driver cannot open this session with the pinned configuration. The committed inbound
+ * stays in the channel until the session can be restored or handed off to a newer revision.
  */
 export class SessionModelUnavailableError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -1593,118 +1593,20 @@ export class ChannelRuntime {
     for (const recoverable of this.#runtimeRepository.listRecoverableEpisodes()) {
       if (onlyDeferred && !this.#deferredRecoveryEpisodes.has(recoverable.id)) continue
       await this.#withLane(recoverable.channelId, recoverable.agentId, async () => {
-        if (!this.#admissionAllowed(recoverable.agentId)) {
-          this.#deferredRecoveryEpisodes.add(recoverable.id)
+        const current = this.#runtimeRepository.getActiveEpisode(recoverable.channelId, recoverable.agentId)
+        if (current?.id !== recoverable.id) return
+        let episode: EpisodeRecord | undefined
+        try {
+          episode = await this.#resumeEpisode(current, report)
+        } catch (error) {
+          if (!(error instanceof SessionModelUnavailableError)) throw error
+          // A failed rollover may already have replaced the recoverable Episode.
+          const pending = this.#runtimeRepository.getActiveEpisode(current.channelId, current.agentId)
+          if (pending) this.#deferredRecoveryEpisodes.add(pending.id)
+          console.warn(`[nekro-nxt] 频道 ${current.channelId} 的对话暂缓恢复：${error.message}`)
           return
         }
-        let episode = recoverable
-        const handoff = this.#runtimeRepository.getEpisodeHandoffTo(episode.id)
-        const recoverableAdmissions = this.#runtimeRepository.listRecoverableAdmissions(episode.id)
-        if (episode.status === 'opening' && handoff !== undefined) {
-          const previous = this.#runtimeRepository.getEpisode(handoff.fromEpisodeId)
-          if (previous?.dshSessionId !== undefined) {
-            this.#feedback.markEndReason(previous.id, 'cancelled')
-            await this.#sessionDriver.cancelSession(previous.dshSessionId, previous.closeReason ?? 'manual')
-            await this.#feedback.cleanupEpisodeFeedback(previous.id)
-          }
-        }
-        const recentEvents =
-          handoff?.recentEventIds
-            .map((eventId) => this.#coreRepository.getChannelEvent(eventId))
-            .filter((event): event is ChannelEventRecord => event !== undefined) ?? []
-        let dshSessionId: string
-        let rolledOver = false
-        try {
-          dshSessionId = await this.#sessionDriver.createSession({
-            episodeId: episode.id,
-            channelId: episode.channelId,
-            agentId: episode.agentId,
-            agentRevisionId: episode.agentRevisionId,
-            ...(handoff === undefined
-              ? {}
-              : {
-                  handoff: {
-                    id: handoff.id,
-                    fromEpisodeId: handoff.fromEpisodeId,
-                    sourceEventIds: handoff.sourceEventIds,
-                    createdAt: handoff.createdAt,
-                    provider: handoff.provider,
-                    model: handoff.model,
-                    summary: handoff.summary,
-                    recentEvents,
-                  },
-                }),
-          })
-        } catch (error) {
-          if (error instanceof SessionModelUnavailableError) {
-            const resumed = await this.#handOffUnresumable(episode, error)
-            if (resumed === undefined) {
-              this.#deferredRecoveryEpisodes.add(episode.id)
-              return
-            }
-            if (resumed.dshSessionId === undefined) throw new Error(`Handed-off Episode has no Session: ${resumed.id}`)
-            episode = resumed
-            dshSessionId = resumed.dshSessionId
-            rolledOver = true
-          } else {
-            if (!(error instanceof UnrecoverableSessionError)) throw error
-            console.error(`[nekro-nxt] 频道 ${episode.channelId} 的对话记录无法读取，已结束这段对话：`, error)
-            this.#feedback.markEndReason(episode.id, 'cancelled')
-            await this.#feedback.cleanupEpisodeFeedback(episode.id)
-            this.#runtimeRepository.closeEpisode(
-              episode.id,
-              'unrecoverable-session',
-              episode.lastAdmittedEventId ?? episode.openedAtEventId,
-              this.#timestamp(),
-            )
-            this.#deferredRecoveryEpisodes.delete(episode.id)
-            return
-          }
-        }
-        // A handed-off Episode is already active; the old one's pending input follows it below.
-        if (!rolledOver && episode.status === 'opening') {
-          episode = this.#runtimeRepository.activateEpisode(episode.id, dshSessionId)
-        } else if (!rolledOver && episode.dshSessionId !== dshSessionId) {
-          throw new Error(`Recovered DSH Session identity changed for Episode ${episode.id}.`)
-        }
-        report.resumedEpisodes += 1
-
-        for (const admission of recoverableAdmissions) {
-          if (!this.#admissionAllowed(episode.agentId)) {
-            this.#deferredRecoveryEpisodes.add(episode.id)
-            return
-          }
-          if (admission.state === 'pending') this.#runtimeRepository.claimAdmission(admission.id)
-          const existing = this.#sessionDriver.findAdmissionMessage(dshSessionId, admission.id)
-          const lastEventId = admission.eventIds.at(-1)
-          if (!lastEventId) throw new Error(`Recoverable Admission has no Channel Events: ${admission.id}`)
-          if (existing) {
-            this.#runtimeRepository.completeAdmission(admission.id, existing, lastEventId)
-            report.recoveredAdmissions += 1
-            continue
-          }
-          const events = admission.eventIds.map((id) => {
-            const event = this.#coreRepository.getChannelEvent(id)
-            if (!event) throw new Error(`Admission references a missing Channel Event: ${id}`)
-            return event
-          })
-          const binding = this.#coreRepository.getBinding(episode.channelId)
-          const current = binding?.agentId === episode.agentId ? binding : undefined
-          const visible = current === undefined ? events : this.#visibleEvents(current, events)
-          const annotations = current === undefined ? new Map() : this.#annotations(current, visible)
-          const result = await this.#sessionDriver.admit({
-            dshSessionId,
-            admissionId: admission.id,
-            events: visible,
-            mode: admission.mode,
-            replyRequired: current !== undefined && this.#replyRequired(current, visible),
-            ...(annotations.size === 0 ? {} : { annotations }),
-          })
-          this.#runtimeRepository.completeAdmission(admission.id, result.dshMessageId, lastEventId)
-          report.recoveredAdmissions += 1
-        }
-        await this.#recoverTriggeredBacklog(episode.channelId, episode.agentId, sweeps)
-        this.#deferredRecoveryEpisodes.delete(episode.id)
+        if (episode) await this.#recoverTriggeredBacklog(episode.channelId, episode.agentId, sweeps)
       })
     }
 
@@ -1716,6 +1618,124 @@ export class ChannelRuntime {
       report.unknownDeliveries += result.unknownDeliveries
     }
     return report
+  }
+
+  /** Called inside the channel lane, both at startup and on a later wake. Reconcile existing
+   * admissions before deciding which new messages still need a turn. */
+  async #resumeEpisode(
+    recoverable: EpisodeRecord,
+    report?: { resumedEpisodes: number; recoveredAdmissions: number },
+  ): Promise<EpisodeRecord | undefined> {
+    if (!this.#admissionAllowed(recoverable.agentId)) {
+      this.#deferredRecoveryEpisodes.add(recoverable.id)
+      return
+    }
+    let episode = recoverable
+    const handoff = this.#runtimeRepository.getEpisodeHandoffTo(episode.id)
+    const recoverableAdmissions = this.#runtimeRepository.listRecoverableAdmissions(episode.id)
+    if (episode.status === 'opening' && handoff !== undefined) {
+      const previous = this.#runtimeRepository.getEpisode(handoff.fromEpisodeId)
+      if (previous?.dshSessionId !== undefined) {
+        this.#feedback.markEndReason(previous.id, 'cancelled')
+        await this.#sessionDriver.cancelSession(previous.dshSessionId, previous.closeReason ?? 'manual')
+        await this.#feedback.cleanupEpisodeFeedback(previous.id)
+      }
+    }
+    const recentEvents =
+      handoff?.recentEventIds
+        .map((eventId) => this.#coreRepository.getChannelEvent(eventId))
+        .filter((event): event is ChannelEventRecord => event !== undefined) ?? []
+    let dshSessionId: string
+    let rolledOver = false
+    try {
+      dshSessionId = await this.#sessionDriver.createSession({
+        episodeId: episode.id,
+        channelId: episode.channelId,
+        agentId: episode.agentId,
+        agentRevisionId: episode.agentRevisionId,
+        ...(handoff === undefined
+          ? {}
+          : {
+              handoff: {
+                id: handoff.id,
+                fromEpisodeId: handoff.fromEpisodeId,
+                sourceEventIds: handoff.sourceEventIds,
+                createdAt: handoff.createdAt,
+                provider: handoff.provider,
+                model: handoff.model,
+                summary: handoff.summary,
+                recentEvents,
+              },
+            }),
+      })
+    } catch (error) {
+      if (error instanceof SessionModelUnavailableError) {
+        const resumed = await this.#handOffUnresumable(episode, error)
+        if (resumed === undefined) throw error
+        if (resumed.dshSessionId === undefined) throw new Error(`Handed-off Episode has no Session: ${resumed.id}`)
+        episode = resumed
+        dshSessionId = resumed.dshSessionId
+        rolledOver = true
+      } else {
+        if (!(error instanceof UnrecoverableSessionError)) throw error
+        console.error(`[nekro-nxt] 频道 ${episode.channelId} 的对话记录无法读取，已结束这段对话：`, error)
+        this.#feedback.markEndReason(episode.id, 'cancelled')
+        await this.#feedback.cleanupEpisodeFeedback(episode.id)
+        this.#runtimeRepository.closeEpisode(
+          episode.id,
+          'unrecoverable-session',
+          episode.lastAdmittedEventId ?? episode.openedAtEventId,
+          this.#timestamp(),
+        )
+        this.#deferredRecoveryEpisodes.delete(episode.id)
+        return
+      }
+    }
+    // A handed-off Episode is already active; the old one's pending input follows it below.
+    if (!rolledOver && episode.status === 'opening') {
+      episode = this.#runtimeRepository.activateEpisode(episode.id, dshSessionId)
+    } else if (!rolledOver && episode.dshSessionId !== dshSessionId) {
+      throw new Error(`Recovered DSH Session identity changed for Episode ${episode.id}.`)
+    }
+    if (report) report.resumedEpisodes += 1
+
+    for (const admission of recoverableAdmissions) {
+      if (!this.#admissionAllowed(episode.agentId)) {
+        this.#deferredRecoveryEpisodes.add(episode.id)
+        return
+      }
+      if (admission.state === 'pending') this.#runtimeRepository.claimAdmission(admission.id)
+      const existing = this.#sessionDriver.findAdmissionMessage(dshSessionId, admission.id)
+      const lastEventId = admission.eventIds.at(-1)
+      if (!lastEventId) throw new Error(`Recoverable Admission has no Channel Events: ${admission.id}`)
+      if (existing) {
+        this.#runtimeRepository.completeAdmission(admission.id, existing, lastEventId)
+        if (report) report.recoveredAdmissions += 1
+        continue
+      }
+      const events = admission.eventIds.map((id) => {
+        const event = this.#coreRepository.getChannelEvent(id)
+        if (!event) throw new Error(`Admission references a missing Channel Event: ${id}`)
+        return event
+      })
+      const binding = this.#coreRepository.getBinding(episode.channelId)
+      const current = binding?.agentId === episode.agentId ? binding : undefined
+      const visible = current === undefined ? events : this.#visibleEvents(current, events)
+      const annotations = current === undefined ? new Map() : this.#annotations(current, visible)
+      const result = await this.#sessionDriver.admit({
+        dshSessionId,
+        admissionId: admission.id,
+        events: visible,
+        mode: admission.mode,
+        replyRequired: current !== undefined && this.#replyRequired(current, visible),
+        ...(annotations.size === 0 ? {} : { annotations }),
+      })
+      this.#runtimeRepository.completeAdmission(admission.id, result.dshMessageId, lastEventId)
+      if (report) report.recoveredAdmissions += 1
+    }
+    this.#deferredRecoveryEpisodes.delete(recoverable.id)
+    this.#deferredRecoveryEpisodes.delete(episode.id)
+    return episode
   }
 
   async stopEpisode(
@@ -2024,6 +2044,11 @@ export class ChannelRuntime {
     if (!this.#admissionAllowed(binding.agentId)) throw new Error('Agent admission is unavailable.')
     const current = this.#runtimeRepository.getActiveEpisode(binding.channelId, binding.agentId)
     if (current) {
+      if (current.status === 'opening' || this.#deferredRecoveryEpisodes.has(current.id)) {
+        const resumed = await this.#resumeEpisode(current)
+        if (resumed) return resumed
+        throw new SessionModelUnavailableError('会话暂时无法恢复，请稍后重试。')
+      }
       if (current.status === 'active' && current.dshSessionId !== undefined) return current
       throw new Error(`Episode is not ready: ${current.id}`)
     }
@@ -2068,13 +2093,18 @@ export class ChannelRuntime {
     if (backlog !== undefined)
       backlog = backlog.filter(({ id }) => this.#coreRepository.getChannelEvent(id) !== undefined)
     binding = currentBinding
-    let episode = await this.#ensureActiveEpisode(binding, event)
-    if (!this.#admissionAllowed(binding.agentId)) return
-    if (episode.status !== 'active' || episode.dshSessionId === undefined) {
-      throw new Error(`Episode is not ready for admission: ${episode.id}`)
+    let episode: EpisodeRecord
+    try {
+      episode = await this.#ensureActiveEpisode(binding, event)
+      if (!this.#admissionAllowed(binding.agentId)) return
+      episode = await this.#rolloverIfNeeded(episode, event)
+      episode = await this.#applyCurrentCompatibleRevision(episode)
+    } catch (error) {
+      // The adapter has already committed the event. A failed session open is not a connection failure.
+      if (!(error instanceof SessionModelUnavailableError)) throw error
+      console.warn(`[nekro-nxt] 频道 ${binding.channelId} 的消息已保存，等待会话恢复：${error.message}`)
+      return
     }
-    episode = await this.#rolloverIfNeeded(episode, event)
-    episode = await this.#applyCurrentCompatibleRevision(episode)
     const dshSessionId = episode.dshSessionId
     if (dshSessionId === undefined) throw new Error(`Episode has no DSH Session after revision switch: ${episode.id}`)
     if (!this.#admissionAllowed(binding.agentId)) return
@@ -2232,7 +2262,6 @@ export class ChannelRuntime {
   async #handOffUnresumable(episode: EpisodeRecord, cause: Error): Promise<EpisodeRecord | undefined> {
     const current = this.#coreRepository.getAgent(episode.agentId)
     if (episode.status !== 'active' || current === undefined || current.revision.id === episode.agentRevisionId) {
-      console.warn(`[nekro-nxt] 频道 ${episode.channelId} 的对话暂缓恢复：${cause.message}`)
       return undefined
     }
     const anchorId = episode.lastAdmittedEventId ?? episode.openedAtEventId

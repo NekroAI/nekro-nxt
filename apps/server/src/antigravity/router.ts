@@ -8,7 +8,8 @@ import type { SqliteCoreRepository, SubConversationRecord } from '@nekro-nxt/sto
 import type { AgentImageDiagnostics, ChannelMemberRelations } from '../session-image-context.js'
 import { readCompactionSettings } from '../compaction-settings.js'
 import { AntigravityAccount } from './account.js'
-import { AcpDriver, AcpReplyError } from './driver.js'
+import { ExtensionSessionMountError } from '../persistent-extension-mounts.js'
+import { AcpDriver, AcpReplyError, AcpToolMountError } from './driver.js'
 import { AcpJournal } from '@nekro-nxt/storage-sqlite'
 import { AcpChannel } from './channel.js'
 import type { AcpPort } from './tools.js'
@@ -60,6 +61,15 @@ export class SessionRouter implements AgentSessionDriver {
   private readonly retiring = new Map<string, Promise<void>>()
   private journal: AcpJournal | undefined
   private readonly owners = new Map<string, Opening>()
+  private readonly failures = new Map<
+    ChannelId,
+    {
+      agentId: Opening['agentId']
+      episodeId: Opening['episodeId']
+      detail: string
+      at: number
+    }
+  >()
   private readonly listeners = new Set<(channel: ChannelId) => void>()
   private disposed = false
   private readonly dirty = new Set<ChannelId>()
@@ -178,11 +188,26 @@ export class SessionRouter implements AgentSessionDriver {
     }
   }
 
-  subscribeAccount(listener: () => void) {
-    return this.account.subscribe(listener)
+  private readonly alertListeners = new Set<() => void>()
+  subscribeAlerts(listener: () => void) {
+    this.alertListeners.add(listener)
+    const unsubscribe = this.account.subscribe(listener)
+    return () => {
+      this.alertListeners.delete(listener)
+      unsubscribe()
+    }
+  }
+  private failureChanged(channel: ChannelId) {
+    this.changed(channel)
+    for (const listener of this.alertListeners) listener()
   }
   accountAlert() {
     return this.account.alert()
+  }
+  sessionFailure(channel: ChannelId, agent: Opening['agentId'], episode?: Opening['episodeId']) {
+    const failure = this.failures.get(channel)
+    if (failure?.agentId !== agent || (episode && episode !== failure.episodeId)) return
+    return failure
   }
   sessionNotice(id: string) {
     const driver = this.current(id)
@@ -320,12 +345,24 @@ export class SessionRouter implements AgentSessionDriver {
       const { driver, connection } = await this.ready(key)
       const id = await this.limited(connection, driver.createSession(input))
       this.owners.set(id, input)
+      if (this.failures.delete(input.channelId)) this.failureChanged(input.channelId)
       return id
     } catch (error) {
       if (error instanceof RequestError && error.code === -32000) this.account.warn('login', '登录已失效，请重新登录。')
       const peer = this.peers.get(key)
       if (peer && !peer.driver.sessions.size) await this.stop(peer).catch(() => undefined)
-      throw new SessionModelUnavailableError(message(error))
+      let detail = message(error)
+      if (error instanceof AcpToolMountError) {
+        detail = error.message
+        if (error.cause instanceof ExtensionSessionMountError) {
+          const name = this.repository.getExtension(error.cause.extensionId)?.displayName
+          detail = '无法加载扩展' + (name ? '「' + name + '」' : '') + '，请检查扩展设置或暂时停用它。'
+        }
+      }
+      const { channelId, agentId, episodeId } = input
+      this.failures.set(channelId, { agentId, episodeId, detail, at: Date.now() })
+      this.failureChanged(channelId)
+      throw new SessionModelUnavailableError(detail, { cause: error })
     } finally {
       this.opening--
     }
@@ -333,7 +370,9 @@ export class SessionRouter implements AgentSessionDriver {
   createSession(input: Opening) {
     const revision = this.repository.getAgentRevision(input.agentRevisionId)
     if (!revision || revision.agentId !== input.agentId) throw new Error('找不到会话的智能体版本。')
-    return revision.model.provider === ANTIGRAVITY_ENGINE ? this.open(input) : this.dsh.createSession(input)
+    if (revision.model.provider === ANTIGRAVITY_ENGINE) return this.open(input)
+    if (this.failures.delete(input.channelId)) this.failureChanged(input.channelId)
+    return this.dsh.createSession(input)
   }
   private async ensure(id: string) {
     const owner = this.owners.get(id)
@@ -484,12 +523,14 @@ export class SessionRouter implements AgentSessionDriver {
     return this.disposed ? undefined : this.journal
   }
   purge(channel: ChannelId) {
+    if (this.failures.delete(channel)) this.failureChanged(channel)
     this.existingJournal()?.purge(channel)
   }
   async dispose() {
     this.disposed = true
     clearTimeout(this.timer)
     this.listeners.clear()
+    this.alertListeners.clear()
     await this.account.dispose()
     await Promise.allSettled(this.starting.values())
     await Promise.allSettled(this.runningChecks.values())

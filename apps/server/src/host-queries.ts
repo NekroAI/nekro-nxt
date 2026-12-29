@@ -62,6 +62,17 @@ export const assembleChannelRuntime = (
   if (!binding) return emptyChannelRuntimeProjection(channelId)
   const episode = runtime.repository.getActiveEpisode(channelId, binding.agentId)
   const pendingInjectCount = episode === undefined ? 0 : runtime.repository.listRecoverableAdmissions(episode.id).length
+  const failure = runtime.sessions.sessionFailure(channelId, binding.agentId, episode?.id)
+  if (failure)
+    return {
+      ...emptyChannelRuntimeProjection(channelId, {
+        agentId: binding.agentId,
+        ...(episode ? { episodeId: episode.id } : {}),
+        pendingInjectCount,
+      }),
+      phase: 'unavailable',
+      summary: failure.detail,
+    }
   const wait = runtime.host.handoffWait(channelId)
   if (episode?.dshSessionId && isAcpSession(episode.dshSessionId)) {
     if (wait)

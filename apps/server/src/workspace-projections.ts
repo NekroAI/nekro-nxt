@@ -126,7 +126,7 @@ export class WorkspaceProjections {
   #attentionDirty = false
   #logFailureAt: number | undefined
   readonly #safetyTimer: ReturnType<typeof setInterval>
-  readonly #unsubscribeAccount: () => void
+  readonly #unsubscribeAlerts: () => void
   readonly #unsubscribeFeedback: () => void
   readonly #unsubscribeSync: () => void
   #disposed = false
@@ -135,7 +135,7 @@ export class WorkspaceProjections {
     this.#runtime = runtime
     this.#broadcast = broadcast
     this.#now = now
-    this.#unsubscribeAccount = runtime.sessions.subscribeAccount(() => this.scheduleAttentionCheck())
+    this.#unsubscribeAlerts = runtime.sessions.subscribeAlerts(() => this.scheduleAttentionCheck())
     this.#unsubscribeFeedback = runtime.feedback.subscribe(() => this.scheduleAttentionCheck())
     this.#unsubscribeSync = runtime.communitySync.subscribe(() => this.scheduleAttentionCheck())
     this.#safetyTimer = setInterval(() => this.scheduleAttentionCheck(), ATTENTION_SAFETY_INTERVAL_MS)
@@ -144,7 +144,7 @@ export class WorkspaceProjections {
 
   dispose(): void {
     this.#disposed = true
-    this.#unsubscribeAccount()
+    this.#unsubscribeAlerts()
     this.#unsubscribeFeedback()
     this.#unsubscribeSync()
     clearInterval(this.#safetyTimer)
@@ -601,6 +601,21 @@ export class WorkspaceProjections {
         const binding = runtime.core.listBindings(channel.id)[0]
         if (binding === undefined) continue
         const projection = assembleChannelRuntime(runtime, channel.id, { binding })
+        const failure = runtime.sessions.sessionFailure(channel.id, binding.agentId, projection.episodeId)
+        if (failure) {
+          items.push({
+            id: 'acp-open:' + failure.episodeId + ':' + failure.at,
+            kind: 'turn-failed',
+            severity: 'critical',
+            subject: { kind: 'channel', id: channel.id },
+            related: { channelId: channel.id, agentId: binding.agentId },
+            title: channelDisplayName(runtime, channel.id),
+            detail: failure.detail,
+            action: { kind: 'open-channel', label: '查看频道' },
+            occurredAt: failure.at,
+          })
+          continue
+        }
         const notice = projection.episodeId && runtime.sessions.sessionNotice('acp-' + projection.episodeId)
         if (notice)
           items.push({

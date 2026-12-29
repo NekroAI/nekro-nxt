@@ -50,6 +50,15 @@ import { withToolImages, type ToolImageResolver } from './extension-tool-images.
 import { bindExtensionTool, type ToolProgressSink } from './extension-tool-context.js'
 import type { SessionRegistry } from './session-registry.js'
 
+export class ExtensionSessionMountError extends Error {
+  constructor(
+    readonly extensionId: Revision['extensionId'],
+    cause: unknown,
+  ) {
+    super('无法加载智能体扩展。', { cause })
+  }
+}
+
 const PERSISTENT_EXTENSION_HOST_SERVICES = new Set(['tools', NXT_HOST_SERVICE_NAME])
 
 type AgentId = AgentRevisionRecord['agentId']
@@ -752,7 +761,11 @@ export class PersistentExtensionMounts {
     for (const instance of this.#instances.values()) {
       const attachment = instance.attachments.get(agentId)
       if (instance.active && attachment?.active === true) {
-        await this.#mountInSession(instance, attachment, sessionId, agentContext)
+        try {
+          await this.#mountInSession(instance, attachment, sessionId, agentContext)
+        } catch (cause) {
+          throw new ExtensionSessionMountError(instance.revision.extensionId, cause)
+        }
       }
     }
   }
@@ -781,10 +794,10 @@ export class PersistentExtensionMounts {
       const extensionContext = isolatePrivateExtensionServices(agentContext)
       const apply = plugin?.apply.bind(plugin)
       const extensionPlugin = {
-        // `nxt` is handed to apply directly; Cordis must not wait for a Context Service of that name.
+        // The host implements nxt.prompt on this fiber. The extension still only sees the SDK facade.
         ...(plugin?.inject === undefined
           ? {}
-          : { inject: plugin.inject.filter((service) => service !== NXT_HOST_SERVICE_NAME) }),
+          : { inject: plugin.inject.map((service) => (service === NXT_HOST_SERVICE_NAME ? 'systemPrompt' : service)) }),
         apply: async (context: Context) => {
           const scope = {
             extensionId: instance.revision.extensionId,

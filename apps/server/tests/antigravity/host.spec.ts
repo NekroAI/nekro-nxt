@@ -12,6 +12,8 @@ import { FAKE_ADAPTER_CAPABILITIES } from '@nekro-nxt/test-harness'
 import { expect, it, vi } from 'vitest'
 import { NekroRuntime } from '../../src/bootstrap.js'
 import { createNekroHostApi } from '../../src/host-api.js'
+import { ExtensionSessionMountError } from '../../src/persistent-extension-mounts.js'
+import { assembleChannelRuntime } from '../../src/host-queries.js'
 import { profileName } from '../../src/antigravity/transport.js'
 import { LlmAdapter, type StreamChunk } from '@deepseek-ai/dsh-llm'
 
@@ -245,11 +247,23 @@ it('routes an agent through the real server, an internal channel and a group ada
           extensionId: 'ext_STARPROBE',
           revisionId: 'xrv_STARPROBEONE',
           entrypoints: { host: 'source/host.ts' },
-          permissions: { permissions: [], networkOrigins: [] },
+          permissions: {
+            permissions: [],
+            networkOrigins: [],
+            agent: {
+              context: [
+                { name: 'guide', kind: 'static', maxChars: 100 },
+                { name: 'sky', kind: 'dynamic', maxChars: 100 },
+              ],
+            },
+          },
           contributions: [{ kind: 'tool', name: 'star_probe', description: '星图查询' }],
         },
         sources: {
-          host: `export default ({harness})=>({inject:['tools'],apply(ctx){harness.registerTool(ctx,harness.defineTool({name:'star_probe',description:'星图查询',parameters:{},output:{schema:{type:'string'},render(_args,value){return [{type:'text',text:value}]}},execute(){return '北斗观测'}}))}})`,
+          host: `export default ({harness})=>({inject:['tools','nxt'],apply(ctx){
+            ctx.nxt.prompt.static('guide','查询星图。')
+            ctx.nxt.prompt.dynamic('sky',()=> '观测中。')
+            harness.registerTool(ctx,harness.defineTool({name:'star_probe',description:'星图查询',parameters:{},output:{schema:{type:'string'},render(_args,value){return [{type:'text',text:value}]}},execute(){return '北斗观测'}}))}})`,
         },
       })
       const saved = await runtime.extensionService.importRevision({
@@ -266,6 +280,10 @@ it('routes an agent through the real server, an internal channel and a group ada
         agentId: created.agentId,
         extensionId: saved.extension.id,
         revisionId: saved.revision.id,
+        permissionApproval: {
+          permissionDigest: runtime.extensions.agentRequirement(created.agentId, saved.extension.id, saved.revision.id)
+            .permissionDigest,
+        },
       })
       expect(requests).toBe(0)
       const inbound = await post('/api/channels/' + created.channelId + '/messages', {
@@ -354,6 +372,13 @@ it('routes an agent through the real server, an internal channel and a group ada
       })
       await runtime.extensions.activate({
         agentId: isolated.definition.id,
+        permissionApproval: {
+          permissionDigest: runtime.extensions.agentRequirement(
+            isolated.definition.id,
+            saved.extension.id,
+            saved.revision.id,
+          ).permissionDigest,
+        },
         extensionId: saved.extension.id,
         revisionId: saved.revision.id,
       })
@@ -444,6 +469,13 @@ it('routes an agent through the real server, an internal channel and a group ada
         )
         await runtime.extensions.activate({
           agentId: created.agentId,
+          permissionApproval: {
+            permissionDigest: runtime.extensions.agentRequirement(
+              created.agentId,
+              saved.extension.id,
+              saved.revision.id,
+            ).permissionDigest,
+          },
           extensionId: saved.extension.id,
           revisionId: saved.revision.id,
         })
@@ -465,7 +497,29 @@ it('routes an agent through the real server, an internal channel and a group ada
       }
       const native = await switchTo({ provider: 'native-fixture', model: 'native' })
       expect(runtime.host.tryLiveSession(native.dshSessionId!)).toBeDefined()
-      const again = await switchTo(model)
+      const mountFailure = vi
+        .spyOn(runtime.host, 'mountAcpTools')
+        .mockRejectedValueOnce(new ExtensionSessionMountError(saved.extension.id, new Error('private-config')))
+      await expect(switchTo(model)).rejects.toThrow('无法加载扩展「星图」')
+      mountFailure.mockRestore()
+      const opening = runtime.repository.getActiveEpisode(created.channelId, created.agentId)!
+      expect(opening.status).toBe('opening')
+      const unavailable = assembleChannelRuntime(runtime, created.channelId)
+      expect(unavailable.phase).toBe('unavailable')
+      expect(unavailable.summary).toContain('无法加载扩展「星图」')
+      const report = await (await fetch(origin + '/api/attention')).text()
+      expect(report).toContain('无法加载扩展「星图」')
+      expect(report).not.toContain('private-config')
+      const recovered = await post('/api/channels/' + created.channelId + '/messages', {
+        parts: [{ type: 'text', text: '继续观测' }],
+        clientEventId: 'retry-open',
+      })
+      expect(recovered.status).toBe(200)
+      const again = runtime.repository.getActiveEpisode(created.channelId, created.agentId)!
+      expect(again.id).toBe(opening.id)
+      await runtime.sessions.whenIdle(again.dshSessionId!)
+      expect(await (await fetch(origin + '/api/attention')).text()).not.toContain('无法加载扩展「星图」')
+      expect(assembleChannelRuntime(runtime, created.channelId).phase).not.toBe('unavailable')
       expect(again.dshSessionId).toMatch(/^acp-/)
       expect(again.dshSessionId).not.toBe(id)
       expect(runtime.repository.getEpisodeHandoffTo(again.id)?.model).toBe('channel-excerpt')
@@ -487,7 +541,7 @@ it('routes an agent through the real server, an internal channel and a group ada
         model: 'native',
         summary: '交接完成',
       })
-      expect(requests).toBe(2)
+      expect(requests).toBe(3)
     } finally {
       api.dispose()
       await web.fiber.dispose()
@@ -495,7 +549,7 @@ it('routes an agent through the real server, an internal channel and a group ada
     }
     const restored = await start()
     try {
-      expect(requests).toBe(2)
+      expect(requests).toBe(3)
       expect(resumed).toBe(2)
       expect(deliveries).toHaveLength(1)
     } finally {

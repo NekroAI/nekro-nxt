@@ -16,6 +16,7 @@ type Admission = Parameters<AgentSessionDriver['admit']>[0]
 type Opening = Parameters<AgentSessionDriver['createSession']>[0]
 type Response = SendMessageResult['status'] | 'cancelled' | 'finished' | 'none'
 export class AcpReplyError extends Error {}
+export class AcpToolMountError extends Error {}
 
 type PromptResult = { stop: StopReason } | { error: Error }
 type ActiveTurn = {
@@ -122,9 +123,13 @@ export class AcpDriver implements AgentSessionDriver {
     if (this.sessions.has(id)) return id
     if (previous && !this.resumeSupported) throw new Error('当前引擎无法恢复会话。')
     const observation = this.observation
-    const tools = await this.port.mountTools?.(input, async () => {
-      await this.sessions.get(id)?.draining
-    })
+    const tools = await this.port
+      .mountTools?.(input, async () => {
+        await this.sessions.get(id)?.draining
+      })
+      .catch((cause: unknown) => {
+        throw new AcpToolMountError('无法加载智能体工具，请检查工具设置。', { cause })
+      })
     const bridge = await openBridge(
       this.host,
       (server) =>

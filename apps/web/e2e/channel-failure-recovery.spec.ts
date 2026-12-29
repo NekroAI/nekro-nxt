@@ -84,6 +84,40 @@ test('a failed turn offers compacting first', async ({ page }) => {
 })
 
 for (const width of [1440, 375]) {
+  test(`shows session startup failures before the first turn and clears them after recovery (${width}px)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.addInitScript(
+      (value) => localStorage.setItem('nekro-nxt.theme', value),
+      width === 375 ? 'dark' : 'light',
+    )
+    const fixture = await install(page, 0)
+    let failed = true
+    await page.route('**/api/channels/*/runtime', (route) =>
+      route.fulfill({
+        json: {
+          cursor: { epoch: 'fixture', sequence: failed ? 0 : 1 },
+          channelId: targetChannelId,
+          agentId: targetAgentId,
+          episodeId: targetEpisodeId,
+          phase: failed ? 'unavailable' : 'idle',
+          pendingInjectCount: 0,
+          turns: [],
+          summary: failed ? '无法加载扩展「星图」，请检查扩展设置或暂时停用它。' : '智能体当前空闲。',
+        },
+      }),
+    )
+    await page.goto('/channels/' + targetChannelId)
+    const error = page.getByRole('alert').filter({ hasText: '无法加载扩展「星图」' })
+    await expect(error).toBeVisible()
+    await expect(page.getByRole('log').getByRole('button', { name: '清空上下文' })).toHaveCount(0)
+    await page.screenshot({ path: `.local/start-failure-${width}.png`, animations: 'disabled' })
+    failed = false
+    await expect(error).toHaveCount(0)
+    expect(fixture.errors).toEqual([])
+  })
+
   test(`repeated failures suggest clearing the context (${width}px)`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await page.emulateMedia({ reducedMotion: 'reduce' })

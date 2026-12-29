@@ -14,6 +14,7 @@ import {
 } from '../../product-runtime.js'
 import {
   AgentAvatar,
+  Banner,
   Button,
   Chip,
   ConfirmDialog,
@@ -378,6 +379,12 @@ export function Conversation({
               />
             ),
           )}
+          {agent && runtime?.phase === 'unavailable' && runtime.turns.length === 0 ? (
+            <Banner tone="bad">
+              <strong>{agent.name} 无法开始对话。</strong>
+              {runtime.summary}
+            </Banner>
+          ) : null}
           {runtime?.compaction ? (
             <CompactionRow
               key={runtime.compaction.wait?.id}

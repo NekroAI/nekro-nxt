@@ -442,7 +442,10 @@ class MemoryRuntimeRepository implements RuntimeRepository {
   }
   getActiveEpisode(channelId: ChannelId, agentId: AgentId) {
     return [...this.episodes.values()].find(
-      (episode) => episode.channelId === channelId && episode.agentId === agentId && episode.status === 'active',
+      (episode) =>
+        episode.channelId === channelId &&
+        episode.agentId === agentId &&
+        (episode.status === 'active' || episode.status === 'opening'),
     )
   }
   listRecoverableEpisodes() {
@@ -3191,6 +3194,51 @@ describe('ChannelRuntime M1 lane', () => {
     await expect(context.runtime.recover()).resolves.toMatchObject({ resumedEpisodes: 1 })
     expect(context.runtimeRepository.getEpisode(opening!.id)).toMatchObject({ status: 'active' })
     expect([...context.runtimeRepository.admissions.values()]).toHaveLength(2)
+  })
+
+  it('retries a deferred handoff on the next wake without reconnecting the adapter or replaying prior messages', async () => {
+    const context = await setup()
+    const accept = (key: string, at: number) =>
+      context.runtime.acceptChannelInbound(inbound(context.connection.id, context.channel.id, key, at))
+    await accept('before', 101)
+    context.core.reviseAgent(context.agent.definition.id, context.agent.revision.id, {
+      displayName: '星图',
+      persona: '切换配置',
+      model: { provider: 'fixture', model: 'night' },
+    })
+    let offline = true
+    const create = context.sessionDriver.createSession.bind(context.sessionDriver)
+    const opens: string[] = []
+    context.sessionDriver.createSession = (input) => {
+      opens.push(input.episodeId)
+      expect(input.handoff?.summary).toBe('既有对话压缩摘要')
+      if (offline) return Promise.reject(new SessionModelUnavailableError('无法加载扩展。'))
+      return create(input)
+    }
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const one = await accept('first', 103)
+      const opening = context.runtimeRepository.getActiveEpisode(context.channel.id, context.agent.definition.id)!
+      expect(opening.status).toBe('opening')
+      expect((await context.runtime.recover()).resumedEpisodes).toBe(0)
+      const two = await accept('second', 104)
+      expect(context.admissionCalls.length).toBe(1)
+      offline = false
+      const three = await accept('third', 105)
+      expect(opens).toEqual(Array(4).fill(opening.id))
+      expect(context.runtimeRepository.handoffs).toHaveLength(1)
+      expect(context.runtimeRepository.getEpisode(opening.id)?.status).toBe('active')
+      expect(context.admissionCalls).toHaveLength(2)
+      expect(context.admissionCalls[1]!.events.map((e) => e.id)).toEqual([
+        one.channelEventId,
+        two.channelEventId,
+        three.channelEventId,
+      ])
+      await context.runtime.openAdmission()
+      expect(context.admissionCalls).toHaveLength(2)
+    } finally {
+      warnings.mockRestore()
+    }
   })
 
   it('reports missing rollover anchors instead of fabricating a new Episode', async () => {
