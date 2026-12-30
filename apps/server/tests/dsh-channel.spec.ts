@@ -688,59 +688,58 @@ class TextInspectionProbeModel extends ScriptedCommunicationModel {
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     await Promise.resolve()
     this.calls.push(options)
-    if (this.calls.length % 2 === 1) {
-      const callId = ToolCallId('scripted-delegated-image-inspection')
-      const toolCall = {
-        type: 'tool-call' as const,
-        id: callId,
-        name: 'asset_inspect_images',
-        arguments: JSON.stringify({
-          images: [{ assetId: this.assetId, focus: '读取文字' }],
-          question: '图片写了什么？',
-        }),
-      }
-      yield { type: 'block-start', index: 0, blockType: 'tool-call' }
-      yield {
-        type: 'tool-call-delta',
-        index: 0,
-        id: callId,
-        name: toolCall.name,
-        argumentsDelta: toolCall.arguments,
-      }
-      yield { type: 'block-end', index: 0, block: toolCall }
-      yield { type: 'finish', reason: { kind: 'tool-calls' } }
-      return
+    const inspect = this.calls.length % 2 === 1
+    const toolCall = {
+      type: 'tool-call' as const,
+      id: ToolCallId(`scripted-delegated-${this.calls.length}`),
+      name: inspect ? 'asset_inspect_images' : 'finish_channel_turn',
+      arguments: JSON.stringify(
+        inspect
+          ? { images: [{ assetId: this.assetId, focus: '读取文字' }], question: '图片写了什么？' }
+          : { outcome: 'no-response-needed', reason: '测试只检查图片结果。' },
+      ),
     }
-    yield { type: 'block-start', index: 0, blockType: 'text' }
-    yield { type: 'text-delta', index: 0, text: '已收到结构化图片证据。' }
-    yield { type: 'block-end', index: 0, block: { type: 'text', text: '已收到结构化图片证据。' } }
-    yield { type: 'finish', reason: { kind: 'stop' } }
+    yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+    yield {
+      type: 'tool-call-delta',
+      index: 0,
+      id: toolCall.id,
+      name: toolCall.name,
+      argumentsDelta: toolCall.arguments,
+    }
+    yield { type: 'block-end', index: 0, block: toolCall }
+    yield { type: 'finish', reason: { kind: 'tool-calls' } }
   }
 }
 
 class AuxiliaryVisionEvidenceModel extends ScriptedCommunicationModel {
-  constructor(private readonly assetId: string) {
+  constructor(
+    private readonly assetId: string,
+    private readonly outputs: readonly string[],
+  ) {
     super(true)
   }
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     await Promise.resolve()
     this.calls.push(options)
-    const evidence = JSON.stringify({
-      answer: '图片中可见一个测试像素。',
-      images: [
-        {
-          index: 0,
-          assetId: this.assetId,
-          focus: '读取文字',
-          answer: '没有可辨认文字。',
-          observations: ['可见单个像素图像'],
-          uncertainty: ['分辨率过低'],
-        },
-      ],
-      comparisons: [],
-      uncertainty: ['无法从单像素判断更多内容'],
-    })
+    const evidence =
+      this.outputs[this.calls.length - 1] ??
+      JSON.stringify({
+        answer: '图片中可见一个测试像素。',
+        images: [
+          {
+            index: 0,
+            assetId: this.assetId,
+            focus: '读取文字',
+            answer: '没有可辨认文字。',
+            observations: ['可见单个像素图像'],
+            uncertainty: ['分辨率过低'],
+          },
+        ],
+        comparisons: [],
+        uncertainty: ['无法从单像素判断更多内容'],
+      })
     yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'text-delta', index: 0, text: evidence }
     yield { type: 'block-end', index: 0, block: { type: 'text', text: evidence } }
@@ -3539,7 +3538,25 @@ describe('DSH Host and internal Channel vertical slice', () => {
     }
   })
 
-  it('delegates one ordered image batch for a text-only primary model and returns text evidence only', async () => {
+  it.each([
+    { scenario: 'valid result and cache hit', outputs: [], failure: undefined },
+    { scenario: 'text-only repair and cache hit', outputs: ['说明文字 {invalid}'], failure: undefined },
+    {
+      scenario: 'invalid JSON then invalid schema',
+      outputs: ['说明文字 {invalid}', '{"answer":"private-fixture"}'],
+      failure: 'auxiliary-invalid-result',
+    },
+    {
+      scenario: 'reports no image without inventing evidence',
+      outputs: ['我看不到图片。private-fixture'],
+      failure: 'auxiliary-no-image-reported',
+    },
+    {
+      scenario: 'empty repair still accounts for both calls',
+      outputs: ['说明文字 {invalid}', ''],
+      failure: 'auxiliary-empty-result',
+    },
+  ])('delegates one ordered image batch for a text-only primary model: $scenario', async ({ outputs, failure }) => {
     const directory = await mkdtemp(path.join(tmpdir(), 'nekro-nxt-dsh-delegated-image-'))
     temporaryDirectories.push(directory)
     const database = await openMigratedCoreDatabase(path.join(directory, 'core.sqlite'))
@@ -3588,7 +3605,7 @@ describe('DSH Host and internal Channel vertical slice', () => {
     })
     core.createBinding({ channelId: channel.id, agentId: agent.definition.id, triggerPolicy: 'always' })
     const primary = new TextInspectionProbeModel(imageAsset.asset.id)
-    const auxiliary = new AuxiliaryVisionEvidenceModel(imageAsset.asset.id)
+    const auxiliary = new AuxiliaryVisionEvidenceModel(imageAsset.asset.id, outputs)
     const runtimeRef: { current?: ChannelRuntime } = {}
     const web = createFakeLocalChannelConnection(connection.id, (event) =>
       runtimeRef.current!.acceptChannelInbound(event),
@@ -3623,11 +3640,43 @@ describe('DSH Host and internal Channel vertical slice', () => {
       expect(
         primary.calls[0]?.messages.some((message) => message.content.some((block) => block.type === 'image')),
       ).toBe(false)
-      expect(auxiliary.calls).toHaveLength(1)
+      const calls = failure ? outputs.length : outputs.length + 1
+      expect(auxiliary.calls).toHaveLength(calls)
+      const audits = host
+        .sessionEvents(episode.dshSessionId!)
+        .filter((event) => event.type === 'nekro-nxt/image-inspection')
+      expect(audits).toHaveLength(1)
+      const audit = audits[0]!.data
+      expect(audit.errorCode).toBe(failure)
+      expect(audit.usage).toMatchObject({ inputTokens: 20 * calls, outputTokens: 20 * calls })
+      expect(audit.attempts?.map((attempt) => attempt.phase)).toEqual(calls === 1 ? ['initial'] : ['initial', 'repair'])
+      for (const attempt of audit.attempts!) expect(attempt.usage).toMatchObject({ inputTokens: 20, outputTokens: 20 })
+      if (calls === 2) {
+        expect(
+          auxiliary.calls[1]?.messages.flatMap((message) => message.content).some((block) => block.type === 'image'),
+        ).toBe(false)
+        expect(auxiliary.calls[1]?.system).toContain('observations')
+        expect(audit.attempts?.[0]?.diagnostic).toContain('其他文字')
+      }
       expect(
         auxiliary.calls[0]?.messages.flatMap((message) => message.content).filter((block) => block.type === 'image'),
       ).toHaveLength(1)
       const result = primary.calls[1]?.messages.find((message) => message.role === 'tool')
+      if (failure) {
+        expect(audit.result).toBeUndefined()
+        expect(JSON.stringify([audit, result])).not.toContain('private-fixture')
+        expect(audit.attempts?.at(-1)?.errorCode).toBe(failure)
+        if (failure === 'auxiliary-invalid-result') {
+          expect(audit.error).toContain('首次检查')
+          expect(audit.error).toContain('images')
+          expect(JSON.stringify(result)).toContain('images')
+        }
+        if (failure === 'auxiliary-no-image-reported') expect(audit.error).toContain('没看到图片')
+        await expect(host.getAgentImageDiagnostics(agent.revision)).resolves.toMatchObject({
+          lastInspection: { errorCode: failure, usage: { inputTokens: 20 * calls, outputTokens: 20 * calls } },
+        })
+        return
+      }
       expect(result?.role).toBe('tool')
       if (result?.role === 'tool') {
         expect(result.content.every((block) => block.type === 'text')).toBe(true)
@@ -3644,7 +3693,7 @@ describe('DSH Host and internal Channel vertical slice', () => {
         parts: [{ type: 'text', text: '请按同一关注点再检查一次。' }],
       })
       await host.whenIdle(episode.dshSessionId!)
-      expect(auxiliary.calls).toHaveLength(1)
+      expect(auxiliary.calls).toHaveLength(calls)
       const cachedResult = primary.calls[3]?.messages.filter((message) => message.role === 'tool').at(-1)
       expect(cachedResult?.role).toBe('tool')
       if (cachedResult?.role === 'tool') {

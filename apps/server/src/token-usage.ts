@@ -7,8 +7,8 @@ const OPTIONAL_USAGE_KEYS = ['totalTokens', 'cacheReadTokens', 'cacheWriteTokens
  * Project DSH usage onto the product contract. Provider extensions must not leak onto the wire, and
  * `totalTokens` is only carried when DSH supplied it: `inputTokens` excludes cache reads and writes.
  */
-export const projectTokenUsage = (usage: TokenUsage): ChannelRuntimeUsage => {
-  const projected: { -readonly [Key in keyof ChannelRuntimeUsage]: ChannelRuntimeUsage[Key] } = {
+export const projectTokenUsage = (usage: TokenUsage): TokenUsage => {
+  const projected: TokenUsage = {
     inputTokens: usage.inputTokens,
     outputTokens: usage.outputTokens,
   }
@@ -16,7 +16,7 @@ export const projectTokenUsage = (usage: TokenUsage): ChannelRuntimeUsage => {
     const value = usage[key]
     if (value !== undefined) projected[key] = value
   }
-  return projected
+  return projected satisfies ChannelRuntimeUsage
 }
 
 /** Sum two model calls. An exact total survives only when both calls reported one. */
