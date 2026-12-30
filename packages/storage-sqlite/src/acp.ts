@@ -134,6 +134,7 @@ export class AcpJournal {
     const events = JSON.stringify(input.events.map((e) => e.id))
     const context = JSON.stringify({
       replyRequired: input.replyRequired,
+      triggerEventId: input.triggerEventId,
       wakeNote: input.wakeNote,
       annotations: [...(input.annotations ?? [])],
     })
@@ -196,6 +197,7 @@ export class AcpJournal {
         const context = z
           .object({
             replyRequired: z.boolean(),
+            triggerEventId: ChannelEventIdSchema.optional(),
             wakeNote: z.string().optional(),
             annotations: z.array(
               z.tuple([ChannelEventIdSchema, z.array(z.object({ label: z.string(), text: z.string() }))]),
@@ -208,6 +210,9 @@ export class AcpJournal {
           events,
           mode: 'followup',
           replyRequired: context.replyRequired,
+          ...(context.triggerEventId && ids.includes(context.triggerEventId)
+            ? { triggerEventId: context.triggerEventId }
+            : {}),
           annotations: new Map(context.annotations),
           ...(context.wakeNote === undefined ? {} : { wakeNote: context.wakeNote }),
         }

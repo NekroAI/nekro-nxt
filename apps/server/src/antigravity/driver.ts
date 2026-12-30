@@ -21,6 +21,7 @@ export class AcpToolMountError extends Error {}
 
 type PromptResult = { stop: StopReason } | { error: Error }
 type ActiveTurn = {
+  readonly triggerEventId: Admission['triggerEventId']
   id: AdmissionId
   result: Response
   produced: boolean
@@ -340,6 +341,7 @@ export class AcpDriver implements AgentSessionDriver {
 
   private async runTurn(s: Session, input: Admission) {
     const turn: ActiveTurn = {
+      triggerEventId: input.events.find((e) => e.id === input.triggerEventId)?.id,
       id: input.admissionId,
       abort: new AbortController(),
       failed: new Set(),

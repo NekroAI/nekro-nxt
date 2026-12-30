@@ -1,3 +1,4 @@
+import type { ChannelTurnTrigger } from '../channel-turn-origin.js'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { client, RequestError, type ClientConnection } from '@agentclientprotocol/sdk'
@@ -81,7 +82,7 @@ export class SessionRouter implements AgentSessionDriver {
   private readonly runningChecks = new Map<string, Promise<Catalog>>()
   private readonly catalogs = new Map<string, { at: number; version: number; value: Catalog }>()
   constructor(
-    private readonly dsh: AgentSessionDriver,
+    private readonly dsh: AgentSessionDriver & { turnTrigger?(id: string): ChannelTurnTrigger },
     private readonly repository: SqliteCoreRepository,
     private readonly root: string,
     private readonly assets: AssetService,
@@ -427,6 +428,16 @@ export class SessionRouter implements AgentSessionDriver {
   }
   snapshot(id: string) {
     return this.current(id)?.snapshot(id)
+  }
+  turnTrigger(id: string | undefined): ChannelTurnTrigger {
+    if (!id) return { kind: 'unknown' }
+    if (!isAcpSession(id)) return this.dsh.turnTrigger?.(id) ?? { kind: 'unknown' }
+    const eventId = this.current(id)?.sessions.get(id)?.active?.triggerEventId
+    return eventId ? { kind: 'channel-event', eventId } : { kind: 'unknown' }
+  }
+  admissionMode(id: string) {
+    if (!isAcpSession(id) && this.dsh.admissionMode) return this.dsh.admissionMode(id)
+    return this.sessionStatus(id) === 'running' ? ('inject' as const) : ('followup' as const)
   }
   sessionStatus(id: string) {
     return isAcpSession(id) ? (this.current(id)?.sessionStatus(id) ?? 'idle') : this.dsh.sessionStatus(id)

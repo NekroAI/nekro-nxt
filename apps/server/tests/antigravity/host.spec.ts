@@ -221,12 +221,6 @@ it('routes an agent through the real server, an internal channel and a group ada
   }
   try {
     const runtime = await start()
-    checkBusy = async () => {
-      await expect(
-        runtime.sessions.manageAccount({ action: 'finish', id: 'unknown', code: 'example' }),
-      ).rejects.toThrow('正在工作')
-      checkBusy = undefined
-    }
     const web = new Context()
     await web.plugin(WebServer, { host: '127.0.0.1', port: 0 })
     const api = createNekroHostApi(web.webServer, runtime)
@@ -269,6 +263,17 @@ it('routes an agent through the real server, an internal channel and a group ada
       })
       expect(agentResponse.status).toBe(201)
       const created = HostApiContracts.createAgent.parseResponse(await agentResponse.json())
+      checkBusy = async () => {
+        const active = runtime.repository.getActiveEpisode(created.channelId, created.agentId)!
+        expect(runtime.sessions.turnTrigger(active.dshSessionId)).toEqual({
+          kind: 'channel-event',
+          eventId: active.openedAtEventId,
+        })
+        await expect(
+          runtime.sessions.manageAccount({ action: 'finish', id: 'unknown', code: 'example' }),
+        ).rejects.toThrow('正在工作')
+        checkBusy = undefined
+      }
       const { assetId } = await createChannelAssetFromBytes({
         channelId: created.channelId,
         assets: runtime.repository,
@@ -332,6 +337,7 @@ it('routes an agent through the real server, an internal channel and a group ada
       expect(id.startsWith('acp-')).toBe(true)
       await runtime.sessions.whenIdle(id)
       expect(checkBusy).toBeUndefined()
+      expect(runtime.sessions.turnTrigger(id)).toEqual({ kind: 'unknown' })
       expect(runtime.sessions.snapshot(id)?.turns[0]?.producedReply).toBe(true)
       const turn = runtime.sessions.snapshot(id)!.turns[0]!
       const input = await fetch(
