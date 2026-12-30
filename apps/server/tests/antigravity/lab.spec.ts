@@ -1075,17 +1075,21 @@ it('batches successive requests from the same sender and separates another sende
         await receive(first, '甲一', a)
         await receive(first, '甲二', a)
         await receive(first, '乙一', b)
-        expect(driver.snapshot(id).pendingInjectCount).toBe(3)
+        await receive(first, '无署名一')
+        await receive(first, '无署名二')
+        expect(driver.snapshot(id).pendingInjectCount).toBe(5)
       } finally {
         unblock.resolve()
       }
       await driver.whenIdle(id)
-      expect(prompts).toHaveLength(3)
+      expect(prompts).toHaveLength(5)
       expect(prompts[1]).toMatch(/甲一[\s\S]*甲二/u)
       expect(prompts[1]).not.toContain('乙一')
       expect(prompts[2]).toContain('乙一')
+      expect(prompts[3]).toContain('无署名一')
+      expect(prompts[4]).toContain('无署名二')
       expect(driver.snapshot(id).turns[1]?.inputs?.[0]?.eventCount).toBe(2)
-      expect(adapter.deliveries).toHaveLength(3)
+      expect(adapter.deliveries).toHaveLength(5)
     },
     { steer: () => true },
   )
@@ -1095,13 +1099,14 @@ it('keeps a burst in order while a single steering request is outstanding', asyn
   const { remote, started, unblock, prompts } = fixture()
   await withLab(
     remote,
-    async ({ driver, first, receive, adapter }) => {
+    async ({ driver, first, receive, adapter, member }) => {
       const id = await receive(first, '等补充')
       await started.promise
+      const sender = member(first, '小夏')
       const burst = Array.from({ length: 10 }, (_, i) => '后续消息' + i)
       try {
         await receive(first, '新条件')
-        await Promise.all(burst.map((text) => receive(first, text)))
+        await Promise.all(burst.map((text) => receive(first, text, sender)))
         const pending = driver.listPendingAdmissions(id)
         expect(pending.flatMap((a) => a.channelEventIds)).toHaveLength(10)
       } finally {

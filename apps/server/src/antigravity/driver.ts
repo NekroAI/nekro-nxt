@@ -58,6 +58,7 @@ function takeBatch(queue: Admission[]) {
         next.mode !== 'inject' ||
         origin?.kind !== 'message-created' ||
         event?.kind !== 'message-created' ||
+        origin.senderMemberId === undefined ||
         event.senderMemberId !== origin.senderMemberId ||
         next.wakeNote !== wake.wakeNote ||
         next.replyRequired !== wake.replyRequired ||
