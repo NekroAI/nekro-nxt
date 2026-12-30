@@ -26,7 +26,7 @@ flow: quickstart
 
 ## 使用 Antigravity
 
-新建或编辑智能体时，在「模型 → 运行引擎」选择 Antigravity。保存后，所有绑定频道都使用这个引擎。频道消息、相关历史、笔记和附件可能会发送给 Google。所有使用 Antigravity 的智能体共用一个 Google 账号和额度。
+新建或编辑智能体时，在「模型 → 运行引擎」选择 Antigravity（Beta），阅读提示后点「使用 Antigravity」。保存后，所有绑定频道都使用这个引擎。频道消息、相关历史、笔记和附件可能会发送给 Google。所有使用 Antigravity 的智能体共用一个 Google 账号和额度。
 
 ### 登录 Antigravity
 
@@ -61,7 +61,9 @@ flow: quickstart
 
 ### 使用工具
 
-Antigravity 暂不支持动态创造。如果智能体已开启动态创造，切换到 Antigravity 时，保存前会请你确认。切换后，智能体在所有绑定频道中都无法创建或修改扩展。原来的开关设置会保留，切回 DSH 后可以继续使用。
+Antigravity 暂不支持动态创造。建议让已开启[动态创造](../extensions/dynamic-creation.md)的 DSH 智能体创建和修改扩展，再为 Antigravity 智能体启用这些扩展并打开「NXT 工具授权」。
+
+如果智能体已开启动态创造，切换到 Antigravity 后，所有绑定频道都会暂停这项能力。原来的开关设置会保留，切回 DSH 后可以继续使用。
 
 在「能力」里打开「子对话」，Antigravity 可以并行分析任务。展开频道下的[子对话](sub-conversations.md)，可以查看任务和汇报。旧智能体保留原来的开关状态。
 

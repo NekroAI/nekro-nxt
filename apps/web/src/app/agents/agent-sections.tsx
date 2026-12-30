@@ -121,7 +121,7 @@ export function ModelSection({
   const options = models.map((item) => ({ value: agentModelKey(item), label: modelLabel(item) }))
   return (
     <PropertyGroup id="profile-model" title="模型">
-      <EnginePicker engine={engine} draft={draft} update={update} />
+      <EnginePicker agent={agent} engine={engine} draft={draft} update={update} />
       {!engine.acp && (
         <>
           {models.length === 0 && !agent ? (

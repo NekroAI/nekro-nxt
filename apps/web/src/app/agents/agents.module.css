@@ -283,6 +283,15 @@
   flex: 1;
 }
 
+span.engineBeta {
+  margin-inline-start: var(--s-1);
+  padding: 0 var(--s-1);
+  border-radius: var(--s-1);
+  font-size: var(--fs-2xs);
+  line-height: 1.4;
+  vertical-align: middle;
+}
+
 /* —— 新建 —— */
 .createProvider {
   display: grid;

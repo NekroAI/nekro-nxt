@@ -1,3 +1,4 @@
+import { EngineSelector } from '../agents/engine-selector.js'
 import { AntigravitySection } from './antigravity-section.js'
 import { ANTIGRAVITY_ENGINE } from '@nekro-nxt/contracts'
 import { presetByKey } from '../../provider-presets.js'
@@ -299,14 +300,9 @@ function EngineSwitch({ acp = false }: { acp?: boolean }) {
   const navigate = useNavigate()
   return (
     <div className={styles.actions}>
-      <Segmented
-        label="运行引擎"
-        value={acp ? 'antigravity' : 'models'}
-        options={[
-          { value: 'models', label: 'DSH' },
-          { value: 'antigravity', label: 'Antigravity' },
-        ]}
-        onChange={(value) => void navigate('/settings/' + value)}
+      <EngineSelector
+        acp={acp}
+        onChange={(value) => void navigate(value === 'acp' ? '/settings/antigravity' : '/settings/models')}
       />
     </div>
   )

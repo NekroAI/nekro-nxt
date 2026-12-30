@@ -4,6 +4,7 @@ declare const styles: {
   readonly cellTitle: string
   readonly createProvider: string
   readonly credential: string
+  readonly engineBeta: string
   readonly extensionLabel: string
   readonly listEmpty: string
   readonly modelSelect: string

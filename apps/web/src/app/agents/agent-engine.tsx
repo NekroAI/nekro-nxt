@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { ANTIGRAVITY_ENGINE, HostApiContracts, type HostApiResponse } from '@nekro-nxt/contracts'
 import { callHostApi } from '../../host-api-client.js'
-import type { ModelSummary } from '../../product-runtime.js'
-import { Banner, Button, Chip, PropertyList, PropertyRow, Segmented, Select } from '../../ui-kit/index.js'
+import type { AgentSummary, ModelSummary } from '../../product-runtime.js'
+import { Banner, Button, Chip, ConfirmDialog, PropertyList, PropertyRow, Select } from '../../ui-kit/index.js'
 import { agentModelKey } from './agent-create-draft.js'
 import type { AgentDraft, DraftUpdate } from './agent-draft.js'
+import { EngineSelector } from './engine-selector.js'
 import { EffortSlider } from './effort-slider.js'
 import styles from './agents.module.css'
 
@@ -94,7 +95,7 @@ export function useAgentEngine(draft: AgentDraft, update: DraftUpdate, models: r
             : {}),
         }
   const choose = (modelKey: string) => update((current) => ({ ...current, modelKey, effort: '' }))
-  const switchEngine = (value: string) => {
+  const switchEngine = (value: 'dsh' | 'acp') => {
     if ((value === 'acp') === acp) return
     if (value === 'acp') {
       previous.current = { modelKey: draft.modelKey, effort: draft.effort }
@@ -129,34 +130,53 @@ export function useAgentEngine(draft: AgentDraft, update: DraftUpdate, models: r
 export type AgentEngine = ReturnType<typeof useAgentEngine>
 export function EnginePicker({
   engine,
+  agent,
   draft,
   update,
 }: {
   engine: AgentEngine
+  agent: AgentSummary | undefined
   draft: AgentDraft
   update: DraftUpdate
 }) {
   const { acp, model, selected, options, busy, error } = engine
+  const [confirmSwitch, setConfirmSwitch] = useState(false)
+  const losesCreation = agent && agent.modelRef?.provider !== ANTIGRAVITY_ENGINE && agent.capabilities.dynamicCreation
   return (
     <>
       <PropertyList>
         <PropertyRow label="运行引擎">
-          <Segmented
-            label="运行引擎"
-            value={acp ? 'acp' : 'dsh'}
-            onChange={engine.switchEngine}
-            options={[
-              { value: 'dsh', label: 'DSH' },
-              { value: 'acp', label: 'Antigravity' },
-            ]}
+          <EngineSelector
+            acp={acp}
+            onChange={(value) => {
+              if (!acp && value === 'acp') setConfirmSwitch(true)
+              else engine.switchEngine(value)
+            }}
           />
         </PropertyRow>
       </PropertyList>
+      <ConfirmDialog
+        open={confirmSwitch}
+        onOpenChange={setConfirmSwitch}
+        title="Antigravity 暂不支持动态创造"
+        confirmLabel="使用 Antigravity"
+        onConfirm={() => engine.switchEngine('acp')}
+      >
+        {losesCreation && (
+          <p>
+            保存后，「{agent.name}」在所有绑定频道中都将暂停动态创造。
+            {draft.capabilities.dynamicCreation
+              ? '切回 DSH 后可继续使用。'
+              : '你也关闭了动态创造，切回 DSH 后需重新开启。'}
+          </p>
+        )}
+        <p>建议用 DSH 智能体创建和修改扩展。Antigravity 智能体开启「NXT 工具授权」后，可以使用已启用的扩展。</p>
+      </ConfirmDialog>
       {acp && (
         <>
           <Banner tone="warn">
             <strong>Antigravity 暂不支持动态创造。</strong>
-            如需在频道中创建或修改扩展，请选择 DSH。
+            如需创建或修改扩展，建议交给 DSH 智能体。
           </Banner>
           <PropertyList>
             <PropertyRow
