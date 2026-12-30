@@ -564,6 +564,14 @@ it('routes an agent through the real server, an internal channel and a group ada
       const report = await (await fetch(origin + '/api/attention')).text()
       expect(report).toContain('无法加载扩展「星图」')
       expect(report).not.toContain('private-config')
+      const retry = () =>
+        post('/api/channels/' + created.channelId + '/session-retry', {
+          expectedAgentId: created.agentId,
+          failedAt: unavailable.recovery?.failedAt,
+        })
+      expect(unavailable.recovery?.canClear).toBe(false)
+      expect((await retry()).status).toBe(200)
+      expect((await retry()).status).toBe(409)
       const recovered = await post('/api/channels/' + created.channelId + '/messages', {
         parts: [{ type: 'text', text: '继续观测' }],
         clientEventId: 'retry-open',

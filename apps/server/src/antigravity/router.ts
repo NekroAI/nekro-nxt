@@ -70,7 +70,7 @@ export class SessionRouter implements AgentSessionDriver {
     ChannelId,
     {
       agentId: Opening['agentId']
-      episodeId: Opening['episodeId']
+      episodeId?: Opening['episodeId']
       detail: string
       at: number
     }
@@ -218,9 +218,19 @@ export class SessionRouter implements AgentSessionDriver {
   accountAlert() {
     return this.account.alert()
   }
+  recoveryIssue(channel: ChannelId, agentId: Opening['agentId'], detail?: string) {
+    if (detail === undefined) {
+      const old = this.failures.get(channel)
+      if (old?.agentId !== agentId) return
+      this.failures.delete(channel)
+    } else {
+      this.failures.set(channel, { agentId, detail, at: Date.now() })
+    }
+    this.failureChanged(channel)
+  }
   sessionFailure(channel: ChannelId, agent: Opening['agentId'], episode?: Opening['episodeId']) {
     const failure = this.failures.get(channel)
-    if (failure?.agentId !== agent || (episode && episode !== failure.episodeId)) return
+    if (failure?.agentId !== agent || (episode && failure.episodeId && episode !== failure.episodeId)) return
     return failure
   }
   sessionNotice(id: string) {
@@ -358,12 +368,15 @@ export class SessionRouter implements AgentSessionDriver {
       return message(error)
     }
   }
-  private async open(input: Opening) {
+  private async open(input: Opening, signal?: AbortSignal) {
     this.opening++
     const key = 'acp-' + input.episodeId
     try {
       const { driver, connection } = await this.ready(key)
+      signal?.throwIfAborted()
       const id = await this.limited(connection, driver.createSession(input))
+      // The runtime retires late handles. They must not overwrite a successor's owner or diagnostic.
+      if (signal?.aborted) return id
       this.owners.set(id, input)
       if (this.failures.delete(input.channelId)) this.failureChanged(input.channelId)
       return id
@@ -371,6 +384,7 @@ export class SessionRouter implements AgentSessionDriver {
       if (error instanceof RequestError && error.code === -32000) this.account.warn('login', '登录已失效，请重新登录。')
       const peer = this.peers.get(key)
       if (peer && !peer.driver.sessions.size) await this.stop(peer).catch(() => undefined)
+      signal?.throwIfAborted()
       let detail = message(error)
       if (error instanceof AcpToolMountError) {
         detail = error.message
@@ -387,12 +401,15 @@ export class SessionRouter implements AgentSessionDriver {
       this.opening--
     }
   }
-  createSession(input: Opening) {
+  createSession(input: Opening, signal?: AbortSignal) {
     const revision = this.repository.getAgentRevision(input.agentRevisionId)
     if (!revision || revision.agentId !== input.agentId) throw new Error('找不到会话的智能体版本。')
-    if (revision.model.provider === ANTIGRAVITY_ENGINE) return this.open(input)
-    if (this.failures.delete(input.channelId)) this.failureChanged(input.channelId)
-    return this.dsh.createSession(input)
+    if (revision.model.provider === ANTIGRAVITY_ENGINE) return this.open(input, signal)
+    return this.dsh.createSession(input, signal).catch((error: unknown) => {
+      if (!signal?.aborted && error instanceof SessionModelUnavailableError)
+        this.recoveryIssue(input.channelId, input.agentId, error.message)
+      throw error
+    })
   }
   private async ensure(id: string) {
     const owner = this.owners.get(id)

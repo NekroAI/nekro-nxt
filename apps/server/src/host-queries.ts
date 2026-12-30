@@ -61,8 +61,10 @@ export const assembleChannelRuntime = (
   const binding = facts ? facts.binding : runtime.core.listBindings(channelId)[0]
   if (!binding) return emptyChannelRuntimeProjection(channelId)
   const episode = runtime.repository.getActiveEpisode(channelId, binding.agentId)
-  const pendingInjectCount = episode === undefined ? 0 : runtime.repository.listRecoverableAdmissions(episode.id).length
   const failure = runtime.sessions.sessionFailure(channelId, binding.agentId, episode?.id)
+  // A corrupt admission can itself be the reason this channel is unavailable.
+  const pendingInjectCount =
+    episode === undefined || failure ? 0 : runtime.repository.listRecoverableAdmissions(episode.id).length
   if (failure)
     return {
       ...emptyChannelRuntimeProjection(channelId, {
@@ -72,6 +74,9 @@ export const assembleChannelRuntime = (
       }),
       phase: 'unavailable',
       summary: failure.detail,
+      ...(!binding.paused && binding.triggerPolicy !== 'observe-only'
+        ? { recovery: { failedAt: failure.at, canClear: episode?.status === 'active' } }
+        : {}),
     }
   const wait = runtime.host.handoffWait(channelId)
   if (episode?.dshSessionId && isAcpSession(episode.dshSessionId)) {

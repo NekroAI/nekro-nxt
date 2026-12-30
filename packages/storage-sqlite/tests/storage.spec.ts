@@ -2182,8 +2182,11 @@ describe('relations, admissions and outbox', () => {
         openedAtEventId: closeEvent.id,
         createdAt: 5,
       })
-      repository.failEpisode(failedEpisodeId)
-      expect(repository.getEpisode(failedEpisodeId)?.status).toBe('failed')
+      repository.failEpisode(failedEpisodeId, 'unrecoverable-session')
+      expect(repository.getEpisode(failedEpisodeId)).toMatchObject({
+        status: 'failed',
+        closeReason: 'unrecoverable-session',
+      })
       expect(() => repository.failEpisode(failedEpisodeId)).toThrow('Episode is not opening')
 
       const admissionEvent = appendTextEvent(core, connection.id, channel.id, 'lifecycle-admission', 'admit', 6)

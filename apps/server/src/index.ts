@@ -4862,7 +4862,10 @@ export class DshHostRuntime implements AgentSessionDriver {
     }
   }
 
-  async createSession(input: Parameters<AgentSessionDriver['createSession']>[0]): Promise<string> {
+  async createSession(
+    input: Parameters<AgentSessionDriver['createSession']>[0],
+    signal?: AbortSignal,
+  ): Promise<string> {
     this.#assertActive()
     const sessionId = SessionId(`nxt-${input.episodeId}`)
     if (this.#context.agents.get(sessionId)) return sessionId
@@ -5614,6 +5617,7 @@ export class DshHostRuntime implements AgentSessionDriver {
     }
     const persisted = (await this.#context.sessionPersistence.list()).some(({ header }) => header.id === sessionId)
     const agentOptions = await this.#agentOptions(revision)
+    signal?.throwIfAborted()
     const handle = persisted
       ? await this.#context.agents
           .resume({
@@ -5633,6 +5637,7 @@ export class DshHostRuntime implements AgentSessionDriver {
           setup,
         })
     this.#sessions.require(sessionId).handle = handle
+    if (signal?.aborted) return sessionId
     const restoredAgent = this.#context.agents.get(sessionId)
     const restoredEvents = restoredAgent === undefined ? [] : sessionEvents(restoredAgent.session)
     const restoredTurn = restoredEvents.findLast((event) => event.type === 'turn/start')

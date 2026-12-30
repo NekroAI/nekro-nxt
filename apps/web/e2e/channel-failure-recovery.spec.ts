@@ -102,6 +102,7 @@ for (const width of [1440, 375]) {
           agentId: targetAgentId,
           episodeId: targetEpisodeId,
           phase: failed ? 'unavailable' : 'idle',
+          ...(failed ? { recovery: { failedAt: at, canClear: width === 1440 } } : {}),
           pendingInjectCount: 0,
           turns: [],
           summary: failed ? '无法加载扩展「星图」，请检查扩展设置或暂时停用它。' : '智能体当前空闲。',
@@ -111,9 +112,14 @@ for (const width of [1440, 375]) {
     await page.goto('/channels/' + targetChannelId)
     const error = page.getByRole('alert').filter({ hasText: '无法加载扩展「星图」' })
     await expect(error).toBeVisible()
-    await expect(page.getByRole('log').getByRole('button', { name: '清空上下文' })).toHaveCount(0)
+    await expect(error.getByRole('button', { name: '清空上下文' })).toHaveCount(width === 1440 ? 1 : 0)
+    await page.route('**/api/channels/*/session-retry', (route) => {
+      expect(route.request().postDataJSON()).toEqual({ expectedAgentId: targetAgentId, failedAt: at })
+      failed = false
+      return route.fulfill({ json: { ok: true } })
+    })
     await page.screenshot({ path: `.local/start-failure-${width}.png`, animations: 'disabled' })
-    failed = false
+    await error.getByRole('button', { name: '重试' }).click()
     await expect(error).toHaveCount(0)
     expect(fixture.errors).toEqual([])
   })

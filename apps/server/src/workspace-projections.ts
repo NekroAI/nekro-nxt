@@ -604,7 +604,7 @@ export class WorkspaceProjections {
         const failure = runtime.sessions.sessionFailure(channel.id, binding.agentId, projection.episodeId)
         if (failure) {
           items.push({
-            id: 'acp-open:' + failure.episodeId + ':' + failure.at,
+            id: 'session-open:' + (failure.episodeId ?? channel.id) + ':' + failure.at,
             kind: 'turn-failed',
             severity: 'critical',
             subject: { kind: 'channel', id: channel.id },

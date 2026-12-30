@@ -211,6 +211,13 @@ export const workspaceApi = {
     callHostApi(HostApiContracts.dismissAttentionBatch, {}, { ids: [...ids], causes: [...causes] }, options),
   getChannelPending: (channelId: string, options?: HostRequestOptions) =>
     callHostApi(HostApiContracts.getChannelPending, { channelId }, undefined, options),
+  retryChannelSession: (channelId: string, expectedAgentId: string, failedAt: number) =>
+    callHostApi(
+      HostApiContracts.retryChannelSession,
+      { channelId },
+      { expectedAgentId, failedAt },
+      { timeoutMs: 105_000 },
+    ),
   stopChannelTask: (channelId: string, expectedEpisodeId?: string, options?: HostRequestOptions) =>
     callHostApi(
       HostApiContracts.stopChannelTask,

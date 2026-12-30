@@ -784,6 +784,7 @@ export function registerWorkspaceRoutes({
       const contextPolicyMatch = /^\/api\/channels\/([^/]+)\/context-policy$/.exec(url.pathname)
       const memberNotesMatch = /^\/api\/channels\/([^/]+)\/member-notes(?:\/([^/]+))?$/.exec(url.pathname)
       const runtimeInputMatch = /^\/api\/channels\/([^/]+)\/runtime\/inputs\/([^/]+)$/.exec(url.pathname)
+      const retryMatch = /^\/api\/channels\/([^/]+)\/session-retry$/.exec(url.pathname)
       const contextResetMatch = /^\/api\/channels\/([^/]+)\/context-reset$/.exec(url.pathname)
       const historyPurgeMatch = /^\/api\/channels\/([^/]+)\/history-purge$/.exec(url.pathname)
       const assetMatch = /^\/api\/channels\/([^/]+)\/assets\/([^/]+)$/.exec(url.pathname)
@@ -800,6 +801,7 @@ export function registerWorkspaceRoutes({
         contextPolicyMatch?.[1] ??
         memberNotesMatch?.[1] ??
         runtimeInputMatch?.[1] ??
+        retryMatch?.[1] ??
         contextResetMatch?.[1] ??
         historyPurgeMatch?.[1] ??
         assetMatch?.[1] ??
@@ -1070,6 +1072,27 @@ export function registerWorkspaceRoutes({
             return
           }
           writeError(res, 400, 'history-purge-failed', error instanceof Error ? error.message : String(error))
+        }
+        return
+      }
+
+      if (retryMatch) {
+        if (req.method !== 'POST') {
+          writeError(res, 405, 'method-not-allowed', 'Method not allowed.')
+          return
+        }
+        const contract = HostApiContracts.retryChannelSession
+        try {
+          const { expectedAgentId, failedAt } = contract.parseRequest(await readJsonBody(req))
+          const retried = await runtime.channels.retrySession(typedChannelId, expectedAgentId, () => {
+            const episode = runtime.repository.getActiveEpisode(typedChannelId, expectedAgentId)
+            return runtime.sessions.sessionFailure(typedChannelId, expectedAgentId, episode?.id)?.at === failedAt
+          })
+          if (!retried || runtime.sessions.sessionFailure(typedChannelId, expectedAgentId))
+            writeError(res, 409, 'session-retry-failed', '未能重试，请查看频道的最新状态。')
+          else writeContractJson(res, 200, contract, { ok: true })
+        } catch {
+          writeError(res, 400, 'session-retry-invalid', '无法重试，请刷新后再试。')
         }
         return
       }

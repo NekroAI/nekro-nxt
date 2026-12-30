@@ -1558,6 +1558,7 @@ export class HttpProductHost implements ProductHostPort {
       | 'phase'
       | 'summary'
       | 'compaction'
+      | 'recovery'
       | 'compactionFailure'
       | 'modelFallback'
       | 'pendingInjectCount'
@@ -1575,6 +1576,7 @@ export class HttpProductHost implements ProductHostPort {
       phase: raw.phase,
       summary: raw.summary,
       ...(raw.compaction === undefined ? {} : { compaction: raw.compaction }),
+      ...(raw.recovery === undefined ? {} : { recovery: raw.recovery }),
       ...(raw.compactionFailure === undefined ? {} : { compactionFailure: raw.compactionFailure }),
       ...(raw.modelFallback === undefined ? {} : { modelFallback: raw.modelFallback }),
       pendingInjectCount: raw.pendingInjectCount,

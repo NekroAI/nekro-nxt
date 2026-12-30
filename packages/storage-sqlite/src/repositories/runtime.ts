@@ -459,11 +459,11 @@ export function createRuntimeRepository(
         { behavior: 'immediate' },
       )
     },
-    failEpisode(id): void {
+    failEpisode(id, reason): void {
       if (
         database
           .update(episodes)
-          .set({ status: 'failed' })
+          .set({ status: 'failed', ...(reason ? { closeReason: reason } : {}) })
           .where(and(eq(episodes.id, id), eq(episodes.status, 'opening')))
           .run().changes !== 1
       ) {

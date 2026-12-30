@@ -133,6 +133,22 @@ export function Conversation({
   const agents = useProductStore((state) => state.agents)
   const [xray, setXrayState] = useState(readXray)
   const [stopping, setStopping] = useState(false)
+  const [retrying, setRetrying] = useState(false)
+  const retrySession = async () => {
+    if (!runtime?.recovery || !agent || retrying) return
+    setRetrying(true)
+    try {
+      await workspaceApi.retryChannelSession(channel.id, agent.id, runtime.recovery.failedAt)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '会话未能恢复。', { tone: 'bad' })
+    } finally {
+      setRetrying(false)
+      void api
+        .getState()
+        .loadChannelRuntime(channel.id)
+        .catch(() => undefined)
+    }
+  }
   const [reset, setReset] = useState<ContextReset | null>(null)
   const [xrayAnimated, setXrayAnimated] = useState(false)
   const phone = usePhone()
@@ -383,6 +399,20 @@ export function Conversation({
             <Banner tone="bad">
               <strong>{agent.name} 无法开始对话。</strong>
               {runtime.summary}
+              {runtime.recovery && runtime.agentId === agent.id ? (
+                <span className={styles.turnRecovery}>
+                  <span className={styles.turnRecoveryActions}>
+                    <Button size="small" disabled={retrying} onClick={() => void retrySession()}>
+                      {retrying ? '正在重试…' : '重试'}
+                    </Button>
+                    {runtime.recovery.canClear && runtime.episodeId ? (
+                      <Button size="small" disabled={retrying} onClick={() => setReset('clear')}>
+                        清空上下文
+                      </Button>
+                    ) : null}
+                  </span>
+                </span>
+              ) : null}
             </Banner>
           ) : null}
           {runtime?.compaction ? (

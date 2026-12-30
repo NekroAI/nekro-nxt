@@ -1215,6 +1215,7 @@ export const ChannelRuntimeProjectionSchema = z
     episodeId: EpisodeIdSchema.optional(),
     phase: ChannelRuntimePhaseSchema,
     summary: z.string(),
+    recovery: z.object({ failedAt: z.number().int().nonnegative(), canClear: z.boolean() }).strict().optional(),
     /** A compaction under way: inside the current session, or before a new session opens. */
     compaction: z
       .object({
@@ -4600,6 +4601,15 @@ export const HostApiContracts = {
     /** `null` returns the channel to the defaults. */
     request: z.object({ policy: ChannelContextPolicySchema.nullable() }).strict(),
     response: ChannelContextPolicyViewSchema,
+    error: HostApiErrorSchema,
+  }),
+  retryChannelSession: defineContract({
+    invalidatesSnapshot: true,
+    method: 'POST',
+    path: '/api/channels/:channelId/session-retry',
+    params: channelParam,
+    request: z.object({ expectedAgentId: AgentIdSchema, failedAt: z.number().int().nonnegative() }).strict(),
+    response: z.object({ ok: z.literal(true) }).strict(),
     error: HostApiErrorSchema,
   }),
   resetChannelContext: defineContract({
