@@ -69,6 +69,7 @@ import {
 import { IpcRegistrationRegistry, type IpcRegistrationTarget } from './ipc-registration.js'
 import { initializeDesktopManager } from './ipc-registration.js'
 import { RuntimeCredentialStore } from './runtime-credential-store.js'
+import { installTextContextMenu } from './text-context-menu.js'
 import { installF12DevToolsShortcut } from './devtools-shortcut.js'
 import {
   ManagerMutationLifecycle,
@@ -394,6 +395,7 @@ export class DesktopInstanceManager {
         })
         view.setBackgroundColor('#00000000')
         installF12DevToolsShortcut(view.webContents)
+        installTextContextMenu(view.webContents, this.#window)
         view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
         installExactTrustedNavigationGuard(view.webContents, () => this.#overlayTrustedUrl)
         view.webContents.on('did-start-navigation', (_event, _url, _isInPlace, isMainFrame) => {
@@ -949,6 +951,7 @@ export class DesktopInstanceManager {
     })
     view.setBackgroundColor(this.#surfaceTheme === 'dark' ? '#0F1A2C' : '#F5F2EE')
     installF12DevToolsShortcut(view.webContents)
+    installTextContextMenu(view.webContents, this.#window)
     view.webContents.on('dom-ready', () => {
       if (view.webContents.isDestroyed()) return
       void view.webContents.insertCSS(desktopTitleBarCss(process.platform)).catch((error: unknown) => {
@@ -1094,6 +1097,7 @@ export class DesktopInstanceManager {
     if (view === undefined) {
       view = new WebContentsView({ webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } })
       installF12DevToolsShortcut(view.webContents)
+      installTextContextMenu(view.webContents, this.#window)
       view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       installExactTrustedNavigationGuard(
         view.webContents,

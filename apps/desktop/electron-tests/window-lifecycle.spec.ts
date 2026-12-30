@@ -138,6 +138,55 @@ const saveWindow = async (electron: ElectronApplication, name: string) => {
   await writeFile(test.info().outputPath(name), Buffer.from(base64, 'base64'))
 }
 
+test('product right clicks offer native editing only for editable fields and selected text', async () => {
+  const { electron, data, temporary, errors } = await launch()
+  try {
+    await electron.firstWindow()
+    const host = await readHost(data)
+    await writeFile(path.join(data, 'allow-ready'), 'yes')
+    await productWindow(electron)
+    const product = electron
+      .context()
+      .pages()
+      .find((page) => page.url().startsWith(host.origin))!
+    const draft = product.locator('#draft')
+    await expect(draft).toBeVisible()
+    // Keep the OS menu from blocking automated input. Inspect actual Electron menu items, never the clipboard.
+    await electron.evaluate(({ Menu }) => {
+      const menus: string[][] = []
+      Object.assign(globalThis, { nxtTestMenus: menus })
+      Menu.prototype.popup = function () {
+        menus.push(this.items.filter((item) => item.type !== 'separator').map((item) => item.label))
+      }
+    })
+    const menus = () => electron.evaluate(() => Reflect.get(globalThis, 'nxtTestMenus') as unknown)
+    await draft.click({ button: 'right' })
+    const editing = ['撤销', '重做', '剪切', '复制', '粘贴', '全选']
+    await expect.poll(menus).toEqual([editing])
+    const heading = product.getByRole('heading')
+    await heading.click({ button: 'right' })
+    await heading.evaluate((element) => {
+      const range = document.createRange()
+      range.selectNodeContents(element)
+      window.getSelection()?.removeAllRanges()
+      window.getSelection()?.addRange(range)
+    })
+    await heading.click({ button: 'right', position: { x: 14, y: 14 } })
+    await expect.poll(menus).toEqual([editing, ['复制', '全选']])
+    await draft.evaluate((element) =>
+      element.addEventListener('contextmenu', (event) => event.preventDefault(), { once: true }),
+    )
+    await draft.click({ button: 'right' })
+    await draft.evaluate((element) => element.setAttribute('type', 'password'))
+    await draft.click({ button: 'right' })
+    await expect.poll(menus).toEqual([editing, ['复制', '全选'], ['撤销', '重做', '粘贴', '全选']])
+    expect(errors).toEqual([])
+  } finally {
+    await electron.close()
+    await rm(temporary, { recursive: true, force: true })
+  }
+})
+
 // Uses native BrowserWindow close and the actual app activate handler on macOS.
 // A physical Dock click and Windows Explorer's tray still require target-platform acceptance.
 test('macOS keeps hidden startup through handoff, restores its product and stops Host on explicit quit', async () => {
