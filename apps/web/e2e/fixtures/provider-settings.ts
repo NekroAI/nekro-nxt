@@ -1,8 +1,8 @@
 import { expect, type APIRequestContext, type APIResponse } from '@playwright/test'
 import { HostApiContracts } from '@nekro-nxt/contracts'
 
-/** How a write reports that the shared namespace moved on: saving uses DSH's wording, removal its own. */
-const SETTINGS_CONFLICTS = ['changed since it was read', '供应商配置已变化']
+/** Only retry stale edits, not a blocked removal that also returns 409. */
+const SETTINGS_CONFLICTS = ['配置版本已过期', '配置已更改', '供应商配置已变化']
 
 /**
  * Journeys run in parallel against one Host, and every model provider lives in one settings namespace. A write
@@ -11,7 +11,7 @@ const SETTINGS_CONFLICTS = ['changed since it was read', '供应商配置已变�
 export async function retryOnSettingsConflict(attempt: () => Promise<APIResponse>): Promise<APIResponse> {
   for (let tries = 0; tries < 5; tries += 1) {
     const response = await attempt()
-    if (response.ok()) return response
+    if (response.status() !== 409) return response
     const text = await response.text()
     if (!SETTINGS_CONFLICTS.some((conflict) => text.includes(conflict))) return response
   }

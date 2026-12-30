@@ -631,18 +631,25 @@ export const startManagementEdge = async (options: ManagementEdgeOptions): Promi
     return opened
   }
 
-  const validateMutation = (request: IncomingMessage, session: SessionRecord): boolean => {
-    if (methodIsSafe(request.method)) return true
+  const mutationProblem = (request: IncomingMessage, session: SessionRecord): string | undefined => {
+    if (methodIsSafe(request.method)) return undefined
     const host = publicHost(request)
     const origin = request.headers.origin
     // The address the browser shows: the request's own, or the access address when the proxy rewrites `Host`.
     const sameOrigin = host !== undefined && origin === `${secureRequest(request) ? 'https' : 'http'}://${host}`
-    if (!sameOrigin && (origin === undefined || origin !== options.publicOrigin?.())) return false
+    if (!sameOrigin && (origin === undefined || origin !== options.publicOrigin?.())) {
+      return '请求来源验证失败。请核对「设置 → 登录与访问」中的访问地址。使用反向代理或内网穿透时，检查 NEKRO_TRUST_PROXY 和转发的协议、域名与端口。'
+    }
     const cookieToken = parseCookies(request).get(CSRF_COOKIE)
     const headerToken = request.headers['x-nxt-csrf']
-    return (
-      typeof headerToken === 'string' && cookieToken === session.csrfToken && safeEqual(headerToken, session.csrfToken)
-    )
+    if (
+      typeof headerToken !== 'string' ||
+      cookieToken !== session.csrfToken ||
+      !safeEqual(headerToken, session.csrfToken)
+    ) {
+      return '登录验证信息不匹配。请刷新页面后重试，仍然失败时请重新登录。'
+    }
+    return undefined
   }
 
   const loginRequests = new LoginRequests(now)
@@ -1260,8 +1267,9 @@ export const startManagementEdge = async (options: ManagementEdgeOptions): Promi
         writeProblem(response, 401, 'authentication_required', '请先登录。')
         return
       }
-      if (authenticated !== undefined && !validateMutation(request, authenticated.session)) {
-        writeProblem(response, 403, 'request_origin_invalid', '请求来源验证失败。')
+      const problem = authenticated === undefined ? undefined : mutationProblem(request, authenticated.session)
+      if (problem !== undefined) {
+        writeProblem(response, 403, 'request_origin_invalid', problem)
         return
       }
       if (request.method === 'DELETE' && url.pathname === '/api/management/session') {

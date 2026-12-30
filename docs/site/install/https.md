@@ -7,7 +7,15 @@ keywords: [HTTPS, 反向代理, nginx, Caddy, 公网, 证书, NEKRO_TRUST_PROXY]
 
 # 通过公网和 HTTPS 访问
 
-[Docker 部署](docker.md)里的启动命令默认只允许本机访问。需要从其他设备访问时，把端口映射改为 `-p 4960:4960`，并在防火墙或反向代理中限制访问范围。
+## 局域网访问
+
+[Docker 部署](docker.md)里的启动命令默认只允许本机访问。按部署方式选一项，把 `<局域网IP>` 换成服务器的局域网地址，保留原来的管理密钥和数据目录。
+
+- Docker 命令行把端口映射换成 `-p <局域网IP>:4960:4960`，重新创建容器。
+- 仓库自带的 Compose 在 `.env` 中设置 `NEKRO_BIND_ADDRESS=<局域网IP>`，再运行 `docker compose up -d`。自写的 Compose 可以在服务下写 `ports: ["<局域网IP>:4960:4960"]`。
+- [Node.js 部署](node.md)设置 `NEKRO_HOST=0.0.0.0`、`NEKRO_PORT=4960` 和 `NEKRO_MANAGEMENT_KEY` 后重启。
+
+在防火墙中只允许可信网段连接这个端口。从同一局域网的手机或电脑打开 `https://<局域网IP>:4960`。如果只通过本机的反向代理访问，保留本机端口映射即可。
 
 同一个端口同时接受 HTTPS 和 HTTP：
 
@@ -52,7 +60,8 @@ nginx 示例：
 location / {
     proxy_pass http://127.0.0.1:4960;
     proxy_http_version 1.1;
-    proxy_set_header Host $host;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Host $http_host;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $remote_addr;
     # 事件流和通知等待需要不缓冲、较长的超时
@@ -62,3 +71,11 @@ location / {
 ```
 
 配好后在「设置 → 登录与访问」填写访问地址，例如 `https://nxt.example.com`。Bark、ntfy、企业微信的通知会带上打开对应页面的链接。
+
+## 内网穿透能登录，但提示“请求来源验证失败”
+
+1. 记下浏览器地址栏里的协议、域名和端口，例如 `https://nxt.example.com:8443`。从可用的本机入口登录，核对「设置 → 登录与访问 → 访问地址」。只填自己管理的对外地址。
+2. 检查 `NEKRO_TRUST_PROXY` 是否信任实际连接到服务端的代理。让代理覆盖 `X-Forwarded-Host` 和 `X-Forwarded-Proto`，上例分别是 `nxt.example.com:8443` 和 `https`。穿透服务在外层终止 HTTPS 时，内层收到的 HTTP 协议不能代表浏览器的访问协议。
+3. 重新打开对外地址再试。提示“登录验证信息不匹配”时，刷新页面或重新登录，并确认代理保留 Cookie 和 `X-NXT-CSRF` 请求头。
+
+手机从公网访问时，使用设备信任的 HTTPS 域名。局域网 HTTP 下，浏览器可能无法使用通行密钥、扫码和推送通知。

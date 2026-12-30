@@ -22,6 +22,19 @@ import {
   writeJson,
   type HostRouteContext,
 } from './host-route-support.js'
+
+// DSH starts its per-namespace revisions at zero with each new settings service. Keep the conflict
+// and the draft intact. Product-level conflicts (e.g. removal blockers) already explain the next step.
+function settingsFailure(error: unknown): string {
+  if (!(error instanceof Error)) return String(error)
+  if ('code' in error && error.code === 'SETTINGS_CONFLICT' && 'actual' in error && 'expected' in error) {
+    return error.actual === 0
+      ? '页面中的配置版本已过期，服务可能已重启。请保留未保存的修改，刷新页面后核对配置再保存。'
+      : '配置已更改。请保留未保存的修改，刷新页面后核对配置再保存。'
+  }
+  return error.message
+}
+
 export function registerSettingsRoutes({
   runtime,
   registerRoute,
@@ -68,7 +81,7 @@ export function registerSettingsRoutes({
         )
       } catch (error) {
         const code = error instanceof Error && 'code' in error && error.code === 'SETTINGS_CONFLICT' ? 409 : 400
-        writeError(res, code, 'llm-subscription-failed', error instanceof Error ? error.message : String(error))
+        writeError(res, code, 'llm-subscription-failed', settingsFailure(error))
       }
     },
   })
@@ -715,7 +728,7 @@ export function registerSettingsRoutes({
           res,
           conflict ? 409 : 400,
           conflict ? 'dsh-settings-conflict' : 'dsh-settings-rejected',
-          error instanceof Error ? error.message : String(error),
+          settingsFailure(error),
         )
       }
     },
@@ -975,7 +988,7 @@ export function registerSettingsRoutes({
             : error instanceof Error && 'code' in error && error.code === 'SETTINGS_CONFLICT'
               ? 409
               : 400
-        writeError(res, code, 'llm-provider-mutation-failed', error instanceof Error ? error.message : String(error))
+        writeError(res, code, 'llm-provider-mutation-failed', settingsFailure(error))
       }
     },
   })

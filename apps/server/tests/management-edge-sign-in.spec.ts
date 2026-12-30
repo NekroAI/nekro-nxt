@@ -329,7 +329,17 @@ describe('signing in with codes, passkeys and the key switch', () => {
         headers: { ...admin, origin },
       })
     expect((await change('https://nxt.example.test')).status).toBe(200)
-    expect((await change('https://other.example.test')).status).toBe(403)
+    const refused = await change('https://other.example.test')
+    expect(refused.status).toBe(403)
+    expect(refused.text).toContain('NEKRO_TRUST_PROXY')
+    const expired = await send(edge.port, '/api/management/sign-in', {
+      method: 'PUT',
+      body: { keySignIn: true },
+      headers: { ...admin, 'x-nxt-csrf': 'expired' },
+    })
+    expect(expired.status).toBe(403)
+    expect(expired.text).toContain('重新登录')
+    expect(expired.text).not.toContain('NEKRO_TRUST_PROXY')
   })
 
   it('keeps showing codes on the login page apart from sign-in attempts', async () => {

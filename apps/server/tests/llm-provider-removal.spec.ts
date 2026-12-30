@@ -97,6 +97,31 @@ describe('LLM provider removal', () => {
       body: JSON.stringify({ expectedRevision }),
     })
 
+  it('rejects a stale provider edit across a restart without overwriting the persisted route', async () => {
+    const saved = await save('synthetic-gateway', true)
+    const expectedRevision = saved.providers.find((entry) => entry.provider === 'synthetic-gateway')!.settingsRevision
+    expect(expectedRevision).toBeGreaterThan(0)
+    api.dispose()
+    await context.fiber.dispose()
+    await runtime.dispose()
+    runtime = await NekroRuntime.create(options())
+    context = new Context()
+    await context.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+    api = createNekroHostApi(context.webServer, runtime)
+    const read = async () =>
+      (await runtime.host.getLlmProviderSettings()).providers.find((entry) => entry.provider === 'synthetic-gateway')
+    const before = await read()
+    expect(before?.settingsRevision).toBe(0)
+    const response = await fetch(`http://127.0.0.1:${api.port}/api/llm/providers/synthetic-gateway`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ expectedRevision, displayName: '旧页面' }),
+    })
+    expect(response.status).toBe(409)
+    expect(await response.text()).toContain('刷新页面')
+    expect(await read()).toEqual(before)
+  })
+
   it('removes a custom route durably while retaining credentials and other providers', async () => {
     await save('synthetic-gateway', true)
     await save('deepseek')

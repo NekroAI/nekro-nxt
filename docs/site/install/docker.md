@@ -46,6 +46,8 @@ cd nekro-nxt
 NEKRO_MANAGEMENT_KEY='<至少32个字符的管理密钥>' TZ='Asia/Shanghai' docker compose up -d
 ```
 
+其他设备要从局域网访问时，在 `docker-compose.yml` 同目录的 `.env` 里加一行 `NEKRO_BIND_ADDRESS=<局域网IP>`，换成这台服务器的局域网 IP。保留原来的管理密钥和数据卷，重新执行上面的启动命令。详见[局域网访问](https.md#局域网访问)。
+
 查看状态与日志：
 
 ```bash
