@@ -1,3 +1,4 @@
+import { AdapterOutboundPlanError } from '@nekro-nxt/adapter-sdk'
 import { createChannelAssetFromBytes } from '../../src/index.js'
 import sharp from 'sharp'
 import { encodeSpeechWav } from '../../src/speech-audio.js'
@@ -434,6 +435,46 @@ it('keeps a confirmed delivery across a crash snapshot and never resubmits the u
       },
       { directory: recovered },
     )
+  })
+})
+
+it('allows correction after a rejected plan and keeps the adapter diagnostic private', async () => {
+  const { remote } = fixture(async (endpoint) => {
+    const failed = await invoke(endpoint, 'send_channel_message', { text: '引用示例' })
+    expect(failed.isError).toBe(true)
+    expect(JSON.stringify(failed.content)).toContain('去掉 replyTo')
+    expect(JSON.stringify(failed.content)).not.toContain('private-fixture')
+    expect((await invoke(endpoint, 'send_channel_message', { text: '改为文字' })).isError).not.toBe(true)
+  })
+  await withLab(remote, async ({ adapter, first, receive, driver }) => {
+    const plan = vi
+      .fn()
+      .mockRejectedValueOnce(new AdapterOutboundPlanError('quote', 'private-fixture'))
+      .mockResolvedValueOnce([{ parts: [{ type: 'text', text: '改为文字' }] }])
+    Object.defineProperty(adapter, 'planOutbound', { value: plan })
+    const id = await receive(first, '请回复')
+    await driver.whenIdle(id)
+    expect(adapter.deliveries).toHaveLength(1)
+    const tools = driver.snapshot(id).turns[0]?.steps[0]?.tools
+    expect(tools?.map((tool) => tool.deliveryState)).toEqual(['failed', 'sent'])
+    expect(JSON.stringify(tools)).not.toContain('private-fixture')
+  })
+})
+
+it('prevents a second send after a committed delivery loses its receipt', async () => {
+  const { remote } = fixture(async (endpoint) => {
+    const result = await invoke(endpoint, 'send_channel_message', { text: '一次' })
+    expect(JSON.stringify(result.content)).toContain('请勿重发')
+    expect((await invoke(endpoint, 'send_channel_message', { text: '再次' })).isError).toBe(true)
+  })
+  await withLab(remote, async ({ repository, adapter, first, receive, driver }) => {
+    vi.spyOn(repository, 'recordDeliveryReceipt').mockImplementationOnce(() => {
+      throw new Error('private-storage-error')
+    })
+    const id = await receive(first, '问题')
+    await driver.whenIdle(id)
+    expect(driver.turns[0]?.response).toBe('unknown')
+    expect(adapter.deliveries).toHaveLength(1)
   })
 })
 

@@ -1,3 +1,6 @@
+import { AdapterOutboundPlanError } from '@nekro-nxt/adapter-sdk'
+import { UNSUPPORTED_PART } from '@nekro-nxt/channel-runtime'
+import { channelMessageDeliveryIssue } from '../channel-message-result.js'
 import { AcpToolError } from './tool-results.js'
 import { AcpChildren } from './children.js'
 import type { ChildHook } from './child-hooks.js'
@@ -12,6 +15,23 @@ import { configureSession } from './model.js'
 import { openBridge } from './bridge.js'
 import type { AcpJournal } from '@nekro-nxt/storage-sqlite'
 import { AcpProjection } from './projection.js'
+
+function planFailure(error: unknown) {
+  if (error instanceof AdapterOutboundPlanError) {
+    switch (error.reason) {
+      case 'quote':
+        return '引用不可用。请去掉 replyTo 和引用内容后再发。'
+      case 'mention':
+        return '找不到被提及的成员。请改用文字称呼。'
+      case 'length':
+        return '消息过长。请缩短内容后再发。'
+      case 'reply-budget':
+        return '本次回复的可用次数不足。请减少内容分段，或等下一条消息再回复。'
+    }
+  }
+  if (error instanceof Error && Object.values(UNSUPPORTED_PART).includes(error.message)) return error.message
+  return '请检查频道连接和消息内容。'
+}
 
 type Admission = Parameters<AgentSessionDriver['admit']>[0]
 // A smart wake and a scheduled job may start work without imposing a reply obligation.
@@ -282,8 +302,12 @@ export class AcpDriver implements AgentSessionDriver {
             const fingerprint = JSON.stringify(message)
             if (turn.received.has(fingerprint) || turn.received.size >= 5) throw new Error('重复或超过本轮发送上限。')
             turn.received.add(fingerprint)
+            let planned = false
             const result = await this.port
               .sendMessage({
+                onIntentPlanned: () => {
+                  planned = true
+                },
                 episodeId: s.owner.episodeId,
                 sourceTurnId: turn.id,
                 clientRequestId: id,
@@ -291,10 +315,15 @@ export class AcpDriver implements AgentSessionDriver {
                 ...message,
               })
               .catch((error: unknown) => {
+                if (!planned) {
+                  status = 'failed'
+                  if (!turn.produced) turn.result = 'failed'
+                  throw new AcpToolError('消息没有发出。' + planFailure(error))
+                }
                 turn.sealed = true
                 turn.result = 'unknown'
                 status = 'unknown'
-                throw error
+                throw new AcpToolError('消息已提交，送达结果待确认。请勿重发。')
               })
             status = result.status
             if (status === 'cancelled') turn.sealed = true
@@ -303,6 +332,7 @@ export class AcpDriver implements AgentSessionDriver {
             if (!turn.produced || status !== 'failed') turn.result = status
             return JSON.stringify({
               status,
+              ...(status === 'sent' ? {} : { detail: channelMessageDeliveryIssue(result) }),
               ...('logicalMessageId' in result ? { logicalMessageId: result.logicalMessageId } : {}),
             })
           },

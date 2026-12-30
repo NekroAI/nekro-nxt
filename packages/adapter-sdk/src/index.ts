@@ -672,6 +672,17 @@ export interface AdapterConnectionInteractions {
   }): Promise<AdapterInteractionOutcome & { readonly result?: JsonValue }>
 }
 
+// Only the reason is safe to show outside the adapter. Its diagnostic can contain platform identifiers.
+export class AdapterOutboundPlanError extends Error {
+  constructor(
+    readonly reason: 'quote' | 'mention' | 'length' | 'reply-budget',
+    diagnostic: string,
+  ) {
+    super(diagnostic)
+    this.name = 'AdapterOutboundPlanError'
+  }
+}
+
 export interface AdapterPhysicalPlan {
   readonly parts: readonly MessagePart[]
   readonly adapterContext?: JsonValue

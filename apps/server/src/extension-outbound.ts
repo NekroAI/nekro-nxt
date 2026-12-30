@@ -330,7 +330,10 @@ export class ExtensionOutboundProcessor {
     const primary = await deliver({
       ...message,
       parts: record.finalParts,
-      onIntentPlanned: (intent) => this.#options.store.linkOutboundProcessing(record.id, intent.id),
+      onIntentPlanned: (intent) => {
+        message.onIntentPlanned?.(intent)
+        this.#options.store.linkOutboundProcessing(record.id, intent.id)
+      },
     })
     if (names.length === 0 && record.followUps.length === 0) return primary
     const followUps: OutboundProcessingSummary['followUps'][number][] = []

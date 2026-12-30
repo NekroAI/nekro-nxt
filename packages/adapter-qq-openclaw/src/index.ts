@@ -8,7 +8,7 @@ import type {
   InboundCommitResult,
   PhysicalDeliveryRequest,
 } from '@nekro-nxt/adapter-sdk'
-import { configSchema, defineAdapterConnection } from '@nekro-nxt/adapter-sdk'
+import { AdapterOutboundPlanError, configSchema, defineAdapterConnection } from '@nekro-nxt/adapter-sdk'
 import type {
   AssetId,
   ChannelId,
@@ -315,7 +315,8 @@ export function splitQQMarkdownAtoms(atoms: readonly TextAtom[], limit: number):
     current = fence ? `\`\`\`${fence}\n` : ''
   }
   const append = (token: string, atomic: boolean) => {
-    if (atomic && codePoints(token).length > limit) throw new Error('QQ atomic Markdown token exceeds the limit.')
+    if (atomic && codePoints(token).length > limit)
+      throw new AdapterOutboundPlanError('length', 'QQ atomic Markdown token exceeds the limit.')
     for (const piece of atomic ? [token] : splitPlainText(token, Math.max(1, limit - codePoints(current).length))) {
       if (codePoints(current + piece).length > limit) flush()
       if (codePoints(piece).length > limit) {
@@ -489,7 +490,8 @@ export class QQOpenClawConnection implements AdapterConnectionRuntime {
     const replyTargets = new Set<string>()
     if (input.replyTo) replyTargets.add(input.replyTo)
     for (const part of input.parts) if (part.type === 'quote') replyTargets.add(part.messageId)
-    if (replyTargets.size > 1) throw new Error('QQ PhysicalDelivery cannot reference multiple quoted messages.')
+    if (replyTargets.size > 1)
+      throw new AdapterOutboundPlanError('quote', 'QQ PhysicalDelivery cannot reference multiple quoted messages.')
     const [logicalReplyTarget] = replyTargets
     const replyPlatformMessageId = logicalReplyTarget
       ? await this.#directory.resolvePlatformMessageId(
@@ -499,7 +501,7 @@ export class QQOpenClawConnection implements AdapterConnectionRuntime {
         )
       : undefined
     if (logicalReplyTarget && !replyPlatformMessageId) {
-      throw new Error(`QQ quoted message is unknown in this Channel: ${logicalReplyTarget}`)
+      throw new AdapterOutboundPlanError('quote', `QQ quoted message is unknown in this Channel: ${logicalReplyTarget}`)
     }
     const groups: MessagePart[][] = []
     let text: TextAtom[] = []
@@ -513,7 +515,8 @@ export class QQOpenClawConnection implements AdapterConnectionRuntime {
       if (part.type === 'text') text.push({ kind: 'text', value: part.text })
       else if (part.type === 'mention') {
         const openId = await this.#directory.resolveMemberOpenId(input.connectionId, input.channelId, part.memberId)
-        if (!openId) throw new Error(`QQ member is unknown in this Connection: ${part.memberId}`)
+        if (!openId)
+          throw new AdapterOutboundPlanError('mention', `QQ member is unknown in this Connection: ${part.memberId}`)
         text.push({ kind: 'mention', value: `<@${openId}>` })
       } else if (part.type === 'quote') {
         continue
@@ -523,11 +526,12 @@ export class QQOpenClawConnection implements AdapterConnectionRuntime {
       }
     }
     flush()
-    if (groups.length === 0) throw new Error('QQ quoted delivery requires content in addition to the quote.')
+    if (groups.length === 0)
+      throw new AdapterOutboundPlanError('quote', 'QQ quoted delivery requires content in addition to the quote.')
     for (const parts of groups) {
       for (const part of parts) {
         if (part.type === 'text' && Buffer.byteLength(part.text, 'utf8') > this.#config.maxTextBytes) {
-          throw new Error('QQ planned text exceeds the configured UTF-8 byte limit.')
+          throw new AdapterOutboundPlanError('length', 'QQ planned text exceeds the configured UTF-8 byte limit.')
         }
       }
     }
@@ -536,7 +540,7 @@ export class QQOpenClawConnection implements AdapterConnectionRuntime {
         ? undefined
         : await this.#quotes.refIndex(input.channelId, replyPlatformMessageId)
     if (replyPlatformMessageId !== undefined && referenceIndex === undefined) {
-      throw new Error('这条消息的 QQ 引用信息不可用，请取消引用后发送。')
+      throw new AdapterOutboundPlanError('quote', '这条消息的 QQ 引用信息不可用，请取消引用后发送。')
     }
     const passiveMessageId = this.#replyBudget.select(
       input.channelId,
@@ -552,7 +556,10 @@ export class QQOpenClawConnection implements AdapterConnectionRuntime {
       return groups.map((parts) => ({ parts }))
     const replyMode = passiveMessageId === undefined ? 'proactive' : 'passive'
     if (replyMode === 'proactive' && !this.#config.proactiveSend) {
-      throw new Error('QQ passive reply quota cannot cover the complete PhysicalDelivery group.')
+      throw new AdapterOutboundPlanError(
+        'reply-budget',
+        'QQ passive reply quota cannot cover the complete PhysicalDelivery group.',
+      )
     }
     const adapterContext = {
       replyMode,
