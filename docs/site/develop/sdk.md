@@ -94,6 +94,25 @@ npm i -D @nekro-nxt/extension-sdk
 
 既要下载任意网址、又要连用户自建服务的扩展，用 `unrestricted` 加 `fields`，需要 `requires: { sdk: 16 }`。
 
+例如，绘图扩展用本机层发送请求，用户分别填写绘图接口 `apiUrl` 和内网图片服务 `imageBaseUrl`。如果还要下载任意公网图片，可以这样声明：
+
+```json
+{
+  "requires": { "sdk": 16 },
+  "permissions": {
+    "host": {
+      "network": {
+        "mode": "unrestricted",
+        "purpose": "下载绘图服务返回的公网图片",
+        "fields": ["apiUrl", "imageBaseUrl"]
+      }
+    }
+  }
+}
+```
+
+在本机配置中定义这两个字符串字段。只访问用户填写的服务时，用 `{ mode: 'config', fields: ['apiUrl', 'imageBaseUrl'] }`。如果在智能体层发起请求，就把声明和配置字段都放在智能体层。
+
 ## 配置
 
 `config.host`（本机配置，所有智能体共用）和 `config.agent`（每个智能体一份）用 `configSchema` 描述，支持对象、字符串、数字、布尔、枚举和数组。字段可以设：

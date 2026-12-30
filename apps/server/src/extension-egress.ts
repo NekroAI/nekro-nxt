@@ -547,10 +547,14 @@ export const createExtensionEgress = (options: ExtensionEgressOptions) => {
       for (const addr of addresses) {
         if (isLocalHostname || isPrivateAddress(addr.address)) {
           if (!canAccessPrivate) {
-            throw new ExtensionEgressError(
-              'private-address',
-              `访问被拒：不允许访问本机或私网地址 ${hostname}。需要访问内网服务时，在 network.fields 中声明地址字段，并让用户在配置中填写该地址。`,
-            )
+            const policy = options.policy
+            const hint =
+              policy.mode === 'domains' || policy.hosts === undefined
+                ? '扩展未声明内网地址字段。请联系作者在 network.fields 中声明接口地址字段。'
+                : configHost === undefined
+                  ? '请核对扩展配置里的主机和端口。下载地址或跳转地址不同的，也需要单独配置。'
+                  : '请在扩展配置里亲自填写这个地址并保存。'
+            throw new ExtensionEgressError('private-address', `访问被拒：不允许访问本机或私网地址 ${url.host}。${hint}`)
           }
         }
       }

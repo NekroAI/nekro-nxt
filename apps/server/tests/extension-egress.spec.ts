@@ -139,7 +139,9 @@ describe('extension egress', () => {
   it('blocks private addresses in every mode unless the user configured that exact host', async () => {
     for (const policy of [{ mode: 'unrestricted' }, { mode: 'domains', domains: ['intranet.example.com'] }] as const) {
       const egress = egressFor(policy, { realPrivateCheck: true })
-      expect((await failure(egress.fetch(`http://intranet.example.com:${port}/json`))).code).toBe('private-address')
+      const denied = await failure(egress.fetch(`http://intranet.example.com:${port}/json`))
+      expect(denied.code).toBe('private-address')
+      expect(denied.message).toContain('network.fields')
     }
     const configured = egressFor(
       { mode: 'config', hosts: [`intranet.example.com:${port}`] },
@@ -152,7 +154,9 @@ describe('extension egress', () => {
       { mode: 'config', hosts: [`intranet.example.com:${port}`], privateHosts: [] },
       { realPrivateCheck: true },
     )
-    expect((await failure(provided.fetch(`http://intranet.example.com:${port}/json`))).code).toBe('private-address')
+    const denied = await failure(provided.fetch(`http://intranet.example.com:${port}/json`))
+    expect(denied.code).toBe('private-address')
+    expect(denied.message).toContain('亲自填写')
   })
 
   it('lets unrestricted mode reach a private address only when it is a configured host a person entered', async () => {
@@ -163,7 +167,11 @@ describe('extension egress', () => {
     expect((await open.fetch(`http://images.example.com:${port}/json`)).status).toBe(200)
     expect((await failure(open.fetch(`http://other.localhost:${port}/json`))).code).toBe('private-address')
     // The port is part of the configured host.
-    expect((await failure(open.fetch(`http://nas.localhost:${port + 1}/json`))).code).toBe('private-address')
+    const mismatch = await failure(open.fetch(`http://nas.localhost:${port + 1}/json?key=fixture`))
+    expect(mismatch.code).toBe('private-address')
+    expect(mismatch.message).toContain('主机和端口')
+    expect(mismatch.message).toContain(`nas.localhost:${port + 1}`)
+    expect(mismatch.message).not.toContain('fixture')
 
     // Without address fields, and for addresses only the agent provided, private hosts stay blocked.
     for (const policy of [
