@@ -567,8 +567,8 @@ const AgentModelSelectionSchema = z
   })
   .strict()
 
-/** Bounds of `imagePolicy.history.maxRequestImages`; below four, one trimming step would leave no image at all. */
-export const MIN_REQUEST_IMAGES = 4
+/** Bounds of `imagePolicy.history.maxRequestImages`. */
+export const MIN_REQUEST_IMAGES = 1
 export const MAX_REQUEST_IMAGES = 100
 
 export const ImageUnderstandingPolicySchema = z

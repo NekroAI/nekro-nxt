@@ -131,6 +131,18 @@ const fixture = async (maxRequestImages: number | undefined, imageCount: number)
 }
 
 describe('request image limit in a live conversation', () => {
+  it.each([1, 2])('keeps at most %i recent images including the first multi-image message', async (limit) => {
+    const f = await fixture(limit, 5)
+    await f.send('batch', f.images.slice(0, 4))
+    await f.send('next', [f.images[4]!])
+    await f.send('later', [{ type: 'text', text: '再看看' }])
+    expect(f.model.calls.map((call) => imageFlags(call.messages))).toEqual([
+      Array<boolean>(limit).fill(false),
+      [true, ...Array<boolean>(limit).fill(false)],
+      [true, ...Array<boolean>(limit).fill(false)],
+    ])
+  })
+
   it('omits the oldest images only in the round that crosses the limit, keeping earlier requests a stable prefix', async () => {
     const f = await fixture(6, 14)
     const offloadsAfterRound: number[] = []

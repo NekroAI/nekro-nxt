@@ -5779,7 +5779,13 @@ export class DshHostRuntime implements AgentSessionDriver {
       skippedCount: 0,
     }
     const projectedEvents: ContentBlock[] = []
-    const backlog = selectBacklog(input.events, this.#contextPolicy(input.events[0]!.channelId))
+    // The pre-request trim can only offload logged images. Bound this admission before projecting it.
+    const policy = this.#contextPolicy(input.events[0]!.channelId)
+    const { maxImages } = this.#requestImageLimits(agent)
+    const backlog = selectBacklog(input.events, {
+      backlogTextChars: policy.backlogTextChars,
+      backlogImages: Math.min(policy.backlogImages, maxImages ?? policy.backlogImages),
+    })
     if (backlog.folded.length > 0) {
       projectedEvents.push({
         type: 'text',

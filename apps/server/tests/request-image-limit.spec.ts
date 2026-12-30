@@ -55,6 +55,14 @@ const conversation = () => {
 const silent = () => undefined
 
 describe('request image limit', () => {
+  it.each([1, 2, 3])('keeps the newest %i images when trimming or restoring', (limit) => {
+    const c = conversation()
+    c.add(5)
+    trimRequestImages({ session: c.session, limits: { maxImages: limit }, log: silent })
+    expect(c.offloaded()).toEqual([...Array<boolean>(5 - limit).fill(true), ...Array<boolean>(limit).fill(false)])
+    expect(restoredImageCap(8, limit)).toBe(limit)
+  })
+
   it('trims a quarter of the limit at a time, at least two images', () => {
     expect([4, 6, 8, 12, 16, 24, 32].map(requestImageStep)).toEqual([2, 2, 2, 3, 4, 6, 8])
   })

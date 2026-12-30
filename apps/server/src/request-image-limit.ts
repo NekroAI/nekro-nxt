@@ -8,8 +8,9 @@ import type { ImageOffloadTarget, OffloadableSession } from './compaction-pressu
  * again only when the conversation is past the limit once more, keeps that to one rewrite per step of new images.
  */
 
-/** How many images one trimming step omits for a limit of `maxImages`. */
-export const requestImageStep = (maxImages: number): number => Math.max(2, Math.ceil(maxImages / 4))
+/** Extra room after trimming. For small limits keep the newest images up to the requested count. */
+export const requestImageStep = (maxImages: number): number =>
+  maxImages < 4 ? 0 : Math.max(2, Math.ceil(maxImages / 4))
 
 /**
  * Byte guard for routes that send every image in full with each request. 8 MiB of pictures is already several

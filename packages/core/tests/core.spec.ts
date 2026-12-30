@@ -578,12 +578,13 @@ describe('CoreService', () => {
       imagePolicy: limited.revision.imagePolicy,
     })
     expect(renamed.revision.imagePolicy.history.maxRequestImages).toBe(12)
-    expect(() =>
+    const parseLimit = (maxRequestImages: number) =>
       parseImageUnderstandingPolicy({
         ...DEFAULT_IMAGE_UNDERSTANDING_POLICY,
-        history: { ...DEFAULT_IMAGE_UNDERSTANDING_POLICY.history, maxRequestImages: 2 },
-      }),
-    ).toThrow()
+        history: { ...DEFAULT_IMAGE_UNDERSTANDING_POLICY.history, maxRequestImages },
+      })
+    for (const limit of [1, 2, 100]) expect(parseLimit(limit).history.maxRequestImages).toBe(limit)
+    for (const limit of [0, 1.5, 101]) expect(() => parseLimit(limit)).toThrow()
   })
 
   it('stores a compaction threshold rounded, the default as no change, and keeps it when a revision leaves it out', () => {

@@ -345,7 +345,7 @@ export const ImageUnderstandingPolicyApiSchema = z
           })
           .strict(),
         /** The most images one model request carries; absent means no limit. Optional for older hosts. */
-        maxRequestImages: z.number().int().min(4).max(100).optional(),
+        maxRequestImages: z.number().int().min(1).max(100).optional(),
       })
       .strict(),
     textModel: z.discriminatedUnion('mode', [

@@ -57,6 +57,32 @@ for (const width of [375, 1440]) {
     expect(failures).toEqual([])
   })
 
+  test(`an agent can limit requests to one or two recent images (${width}px)`, async ({ page }) => {
+    const failures: string[] = []
+    page.on('pageerror', (error) => failures.push(error.message))
+    await page.setViewportSize({ width, height: 900 })
+    let revised: unknown
+    await page.route('**/api/agents/*/revision', async (route) => {
+      revised = HostApiContracts.reviseAgent.parseRequest(route.request().postDataJSON())
+      await route.fulfill({ json: { currentRevisionId: 'arev_revisedimages' } })
+    })
+    await page.goto(`/agents/${targetAgentId}`)
+    const limit = page.getByRole('combobox', { name: '单次请求图片上限' })
+    await expect(limit).toHaveText('不限制')
+    await limit.click()
+    await expect(page.getByRole('option', { name: '最多 2 张', exact: true })).toBeVisible()
+    await page.screenshot({ path: `.local/image-limit-${width}.png`, animations: 'disabled' })
+    const count = width === 375 ? 1 : 2
+    await page.getByRole('option', { name: `最多 ${count} 张`, exact: true }).click()
+    await page
+      .getByText('1 项未保存的修改')
+      .locator('xpath=../..')
+      .getByRole('button', { name: '保存', exact: true })
+      .click()
+    await expect.poll(() => revised).toMatchObject({ imagePolicy: { history: { maxRequestImages: count } } })
+    expect(failures).toEqual([])
+  })
+
   test(`an agent can pick its own models for both compactions (${width}px)`, async ({ page }) => {
     const failures: string[] = []
     page.on('pageerror', (error) => failures.push(error.message))
