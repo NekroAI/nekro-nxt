@@ -30,16 +30,18 @@ flow: quickstart
 
 ### 登录 Antigravity
 
-1. 打开「设置 → 运行引擎 → Antigravity」，点「登录 Antigravity」。也可以在智能体的「主模型」旁点「管理账号」。
+1. 打开「设置 → 运行引擎 → Antigravity」，首次使用时先点「安装 Antigravity」，下载完成后点「登录 Antigravity」。也可以在智能体的「主模型」旁点「管理账号」。
 2. 点「打开 Google 授权页」，选择账号并授权。复制授权码，保留 NekroNXT 设置页。
 3. 回到设置页，粘贴授权码或授权后的完整网址，点「完成登录」。授权链接五分钟内有效。
 4. 核对登录邮箱。再次打开时，页面可能先显示上次的账号和模型，再自动更新。点「查询额度」查看剩余比例和重置时间，点「查看模型」查看可用模型和思考强度。
 
 退出登录后，使用 Antigravity 的智能体会暂停回复，直到重新登录。「切换账号」会先退出原账号。使用其他账号登录后，已有频道的消息和历史可能会发送给新账号。
 
-### 首次准备服务端
+### 安装遇到问题
 
-已能看到「登录 Antigravity」时可以跳过。服务端需要能运行 Docker，容器需要能通过 `host.docker.internal` 访问服务端的本机回环端口。默认的单容器安装不具备这项条件。管理员在服务端的 NekroNXT 源码根目录运行 `bash scripts/antigravity.sh prepare`，然后回到设置页点「刷新状态」。
+使用[官方 Docker 镜像](../install/docker.md#安装-antigravity)时，在设置页完成安装。下载失败时，检查服务器能否访问 Google、数据目录是否有足够空间，再点「重新安装」。
+
+如果你直接从源码运行服务端，请在源码根目录运行 `bash scripts/antigravity.sh prepare`，回到设置页点「刷新状态」。这种方式需要服务端能运行 Docker，容器能通过 `host.docker.internal` 访问服务端的回环端口。
 
 ### 选择模型和绑定频道
 

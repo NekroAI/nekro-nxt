@@ -13,6 +13,9 @@ COPY . .
 RUN pnpm install --frozen-lockfile
 RUN pnpm --filter @nekro-nxt/server... --filter @nekro-nxt/web... run build
 RUN pnpm --filter @nekro-nxt/server deploy --prod --legacy /release/server
+# Keep the optional CLI out of the image. Both Linux architectures need the launcher and the ACP hook worker.
+RUN cd /release/server && test -f dist/antigravity/hook-worker.mjs \
+  && node --input-type=module -e "import {launcherPath} from '@deepseek-ai/node-addon-system/landlock-run'; import {accessSync, constants} from 'node:fs'; accessSync(launcherPath(),constants.X_OK)"
 
 FROM node:22-bookworm-slim AS runtime
 

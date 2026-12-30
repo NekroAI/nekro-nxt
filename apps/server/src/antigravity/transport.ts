@@ -7,15 +7,20 @@ import { type Readable, Writable } from 'node:stream'
 import { promisify } from 'node:util'
 import { ndJsonStream, type AgentApp, type Stream } from '@agentclientprotocol/sdk'
 import { openChildHooks, type HookReceiver } from './child-hooks.js'
+import { cliVersion, type LocalAntigravity } from './local.js'
 import { AcpConfigError } from './model.js'
 
-export type AcpLaunch = (receive?: HookReceiver) => Promise<{
+export type AcpLaunch = (
+  receive?: HookReceiver,
+  local?: LocalAntigravity,
+) => Promise<{
   target: Stream | AgentApp
+  cwd?: string
   close: () => Promise<void>
   activate?: (remote: string, signal: AbortSignal) => void
 }>
 const docker = promisify(execFile)
-const image = 'nxt-agy:1.6.5'
+const image = 'nxt-agy:' + cliVersion
 export const toolNames = [
   'send_channel_message',
   'finish_channel_turn',
@@ -93,8 +98,46 @@ export function accountDockerArgs(name: string, profile: string, args: readonly 
   return [...containerArgs(name, profile), '--entrypoint', '/usr/local/bin/agy', image, ...args]
 }
 
-// The account volume is the only writable persistent mount. Never import a host CLI, HOME or its environment.
-export const launchAntigravity: AcpLaunch = async (receive) => {
+export const channelSettings = () => settingsFor([...toolNames, ...tasks])
+// The account profile is the only writable persistent directory. Never import a host CLI or HOME.
+export const launchAntigravity: AcpLaunch = async (receive, local) => {
+  if (local) {
+    const listener = receive ? await openChildHooks(receive, '127.0.0.1') : undefined
+    try {
+      const child = await local.start(
+        ['acp', '--disable-telemetry', '--include-default-customizations=false', '--process-per-session'],
+        channelSettings(),
+        listener?.config,
+      )
+      const { proc, closed, kill, work } = child
+      proc.stderr.resume()
+      proc.stdin.on('error', () => {})
+      proc.on('error', () => proc.stdout.destroy(new Error('无法启动 Antigravity。')))
+      const target = dockerStream(proc)
+      if (listener) {
+        if (listener.stopped.aborted) kill()
+        else listener.stopped.addEventListener('abort', kill, { once: true })
+      }
+      return {
+        target,
+        cwd: work,
+        ...(listener ? { activate: listener.activate } : {}),
+        async close() {
+          proc.stdin.end()
+          const timer = setTimeout(kill, 3000)
+          try {
+            await closed
+          } finally {
+            clearTimeout(timer)
+            await listener?.close()
+          }
+        },
+      }
+    } catch (error) {
+      await listener?.close()
+      throw error
+    }
+  }
   const profile = await checkProfile()
   const name = 'nxt-acp-' + randomUUID()
   const root = await mkdtemp(join(tmpdir(), 'nxt-acp-'))
@@ -106,7 +149,7 @@ export const launchAntigravity: AcpLaunch = async (receive) => {
       listener = await openChildHooks(receive)
       await writeFile(hooks, JSON.stringify(listener.config), { mode: 0o644 })
     }
-    await writeFile(settings, JSON.stringify(settingsFor([...toolNames, ...tasks])), { mode: 0o644 })
+    await writeFile(settings, JSON.stringify(channelSettings()), { mode: 0o644 })
     const proc = spawn(
       'docker',
       [

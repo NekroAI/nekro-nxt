@@ -32,6 +32,7 @@ export function AntigravitySection() {
   const [confirm, setConfirm] = useState<'logout' | 'switch'>()
   const active = useRef(false)
   const pending = useRef<string>()
+  const install = view?.state === 'not-installed' ? view : undefined
   const signedIn = view?.state === 'signed-in' ? view : undefined
   const auth = view?.state === 'pending' ? view : undefined
   async function run(input: Request, relogin = false) {
@@ -81,6 +82,11 @@ export function AntigravitySection() {
     }
   }, [])
   useEffect(() => {
+    if (!install?.installing || busy) return
+    const timer = setTimeout(() => void run({ action: 'status' }), 1500)
+    return () => clearTimeout(timer)
+  }, [install, busy])
+  useEffect(() => {
     if (!auth || busy) return
     const timer = setTimeout(
       () => {
@@ -107,10 +113,13 @@ export function AntigravitySection() {
         }
       />
       <PropertyGroup
-        title="Google 账号"
-        description="使用 Antigravity 的智能体共用此账号和额度。"
+        title={install ? '首次使用' : 'Google 账号'}
+        description={
+          install ? '从 Google 下载到服务器，安装后登录 Google 账号。' : '使用 Antigravity 的智能体共用此账号和额度。'
+        }
         actions={
-          !auth && (
+          !auth &&
+          !install?.installing && (
             <Button
               size="small"
               icon={<RefreshCw size={14} />}
@@ -129,6 +138,32 @@ export function AntigravitySection() {
             {!view ? (
               <PropertyRow label="登录状态">
                 <span role="status">正在查询…</span>
+              </PropertyRow>
+            ) : install ? (
+              <PropertyRow
+                label={'Antigravity CLI ' + install.version}
+                description={'下载约 ' + Math.ceil(install.bytes / 1024 / 1024) + ' MiB'}
+                layout="stacked"
+              >
+                {install.failed && <Banner tone="bad">安装失败，请检查服务器的网络和可用空间后重试。</Banner>}
+                <div className={styles.actions}>
+                  {install.installing ? (
+                    <span role="status">
+                      {install.received >= install.bytes
+                        ? '正在校验并安装…'
+                        : '正在下载 ' + Math.floor((100 * install.received) / install.bytes) + '%'}
+                    </span>
+                  ) : (
+                    <Button
+                      variant="primary"
+                      disabled={!!busy}
+                      busy={busy === 'install'}
+                      onClick={() => void run({ action: 'install' })}
+                    >
+                      {install.failed ? '重新安装' : '安装 Antigravity'}
+                    </Button>
+                  )}
+                </div>
               </PropertyRow>
             ) : auth ? (
               <>

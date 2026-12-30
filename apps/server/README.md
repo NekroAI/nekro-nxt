@@ -108,7 +108,9 @@ Spill 由 Server 自有的 DSH `SpillStore` 实现写入 `dataRoot/dsh/spill/`�
 
 [SessionRouter](src/antigravity/router.ts) 在创建会话时按固定的 AgentRevision 选择驱动。模型引用中的 `nxt:acp:antigravity` 是保留的运行引擎标识，模型编号与思考强度来自 agy。其余模型仍交给 DSH。已有智能体不迁移。切换引擎按不兼容配置换代，收尾和交接仍交给原驱动。内置、群聊与私聊共用 ChannelRuntime、Adapter 和出站处理。只有通信工具产生可见发言。
 
-管理员从仓库根目录运行第一条命令准备镜像和账号卷，再到「设置 → 运行引擎 → Antigravity」登录和查询额度。后两条命令供终端操作。需要 Docker 引擎能从容器通过 `host.docker.internal` 访问服务端回环端口，且服务端进程能执行 Docker CLI。已验证本机 OrbStack 环境。默认的单容器部署没有这项能力。不要把 Docker 套接字挂进智能体容器。
+官方 Docker 镜像在同一容器中运行 agy。管理员在「设置 → 运行引擎 → Antigravity」按需安装。[安装器](src/antigravity/local.ts)按 Linux 架构选择固定版本，核对下载大小、压缩包和可执行文件的 SHA-256 后原子写入 `/data/runtimes/antigravity/`。更新版本时同步核对 Google 的 SHA-512 清单、两种架构的下载信息和准备脚本。安装与运行需要可执行的数据卷和支持文件截断限制的 Landlock，检查失败时停止接入。每个进程使用临时工作目录和只读的工具检查配置，通过容器内回环地址连接 Server。各进程共享 `/data/antigravity/profile/` 下的登录和会话数据。备份、恢复与迁移按凭据处理。服务端不导入宿主机登录或其他卷，不需要 Docker 套接字。
+
+源码直接运行的 Server 仍使用外部 Docker 引擎。管理员从仓库根目录运行第一条命令准备镜像和账号卷，再到设置页登录。后两条命令供终端操作。Server 需要能执行 Docker CLI，容器需要能通过 `host.docker.internal` 访问 Server 的回环端口。
 
 ```bash
 bash scripts/antigravity.sh prepare
@@ -116,15 +118,15 @@ bash scripts/antigravity.sh login
 bash scripts/antigravity.sh usage
 ```
 
-[准备脚本](../../scripts/antigravity.sh)核对 Google 清单、固定版本和 SHA-512，构建 `nxt-agy:1.6.5`。[账号管理](src/antigravity/account.ts)通过 `POST /api/antigravity/account` 调用固定的登录、状态、退出和额度命令。网页登录使用 `agy login --no-browser`，授权码通过标准输入提交。授权请求五分钟后过期，服务停止时关闭待授权容器。切换先退出再登录，运行中的回复结束前拒绝切换。正式账号保存在带专用标签的 Docker 卷 `nxt-agy-profile`，与本机 agy 和下方试验卷分开。同一 Docker 宿主的多个实例分别设置 `NEKRO_ANTIGRAVITY_PROFILE=nxt-agy-profile-<实例名>`，实例名使用小写字母、数字、下划线和连字符。准备、登录和启动 Server 使用相同的值。一个实例的 Antigravity 智能体共用该账号。
+[准备脚本](../../scripts/antigravity.sh)核对 Google 清单、固定版本和 SHA-512，构建 `nxt-agy:1.6.5`。[账号管理](src/antigravity/account.ts)通过 `POST /api/antigravity/account` 调用固定的登录、状态、退出和额度命令。网页登录使用 `agy login --no-browser`，授权码通过标准输入提交。授权请求五分钟后过期，服务停止时关闭待授权进程。切换先退出再登录，运行中的回复结束前拒绝切换。外部 Docker 模式的账号保存在带专用标签的卷 `nxt-agy-profile`，与本机 agy 和下方试验卷分开。同一 Docker 宿主的多个实例分别设置 `NEKRO_ANTIGRAVITY_PROFILE=nxt-agy-profile-<实例名>`，实例名使用小写字母、数字、下划线和连字符。准备、登录和启动 Server 使用相同的值。一个实例的 Antigravity 智能体共用该账号。
 
-- [驱动](src/antigravity/driver.ts)按需启动 agy，每个活跃 Episode 使用独立的 ACP v1 连接和容器，模型探测另用一个连接。各连接共用独立账号卷，单个连接超时只关闭自己的进程。轮次结束后最多每五分钟检查一次额度。任一组剩余不超过 10%、账号失效或查询失败时提醒管理员。管理接口 `POST /api/antigravity/options` 通过空会话读取模型和思考强度，不提交推理请求。登录状态和模型选项只保存在服务端内存中，五分钟后再次查看时先显示上次结果，再自动查询。服务启动时，已配置 Antigravity 的智能体会并行检查模型和登录状态。手动刷新会重新查询，切换账号、退出或收到认证失败时使缓存失效。保存智能体的模型配置和恢复会话时实时校验。网络或账号异常时不回退到系统登录或 DSH。
+- [驱动](src/antigravity/driver.ts)按需启动 agy，每个活跃 Episode 使用独立的 ACP v1 连接和进程，模型探测另用一个连接。各连接共用实例的账号目录，单个连接超时只关闭自己的进程。轮次结束后最多每五分钟检查一次额度。任一组剩余不超过 10%、账号失效或查询失败时提醒管理员。管理接口 `POST /api/antigravity/options` 通过空会话读取模型和思考强度，不提交推理请求。登录状态和模型选项只保存在服务端内存中，五分钟后再次查看时先显示上次结果，再自动查询。服务启动时，已配置 Antigravity 的智能体会并行检查模型和登录状态。手动刷新会重新查询，切换账号、退出或收到认证失败时使缓存失效。保存智能体的模型配置和恢复会话时实时校验。网络或账号异常时不回退到系统登录或 DSH。
 - [频道输入](src/antigravity/channel.ts)包含人设、频道指令、笔记、成员、时间、引用、标注和唤醒原因。已授权的图片和音频在单次输入中按内容去重，合计上限 4 MiB。切换到新的 ACP 会话后，交接内容随首次输入带入。跨引擎默认直接交接最近 30 条里的已发送及已接收消息摘录和上次摘要，合计最多 6000 字符。可改用 DSH 整理完整摘要或开启全新会话。全新会话不保存交接原文，清空会话时不交接。
-- [工具](src/antigravity/tools.ts)通过回环 HTTP MCP 绑定当前 Episode，按会话轮换凭据。支持发送、结束回应、历史阅读与搜索、文本附件读取、笔记、撤回和戳一戳。`asset_read_text` 按频道授权读取不超过 1 MiB 的 UTF-8 文本。按 Unicode 码点计数，`offset` 从 0 开始，`limit` 默认为 1500，范围 1–1500。用返回的 `nextOffset` 继续读取。[定时任务](src/antigravity/schedule.ts)按智能体权限注册，使用宿主调度器。引擎支持图片时，`asset_inspect_image` 按频道授权读取历史图片，单张最多 4 MiB。agy 容器拒绝原生文件、命令、网址操作和额外授权请求，仍可联网。
+- [工具](src/antigravity/tools.ts)通过回环 HTTP MCP 绑定当前 Episode，按会话轮换凭据。支持发送、结束回应、历史阅读与搜索、文本附件读取、笔记、撤回和戳一戳。`asset_read_text` 按频道授权读取不超过 1 MiB 的 UTF-8 文本。按 Unicode 码点计数，`offset` 从 0 开始，`limit` 默认为 1500，范围 1–1500。用返回的 `nextOffset` 继续读取。[定时任务](src/antigravity/schedule.ts)按智能体权限注册，使用宿主调度器。引擎支持图片时，`asset_inspect_image` 按频道授权读取历史图片，单张最多 4 MiB。agy 拒绝原生文件、命令、网址操作和额外授权请求，仍可联网。
 - [宿主工具](src/index.ts)通过 `mountAcpTools` 为每个 Episode 建立独立 Cordis 上下文，只挂载工具运行时和所需服务。用 `list_nxt_tools` 分页查询已挂载工具，指定 `name` 可查宿主工具和频道工具的参数。标有 `direct` 的频道工具直接调用，其余用 `call_nxt_tool` 传入 `name` 和 `args`。默认提供频道上下文、版本和附件管理。AgentRevision 的 `acpHostTools` 默认关闭，打开后挂载已启用的扩展与 MCP 工具，并按各自授权挂载社区文档、语音转写、工作区文件和命令。工具结果单次最多 32000 个字符。引擎支持图片时，扩展可附上最多 6 张有权读取的预览图，单张最多 1 MiB。运行轨迹仅记录文字和图片占位。命令沿用宿主工作区限制，不开放完整文件访问。只传 `command` 时自动补充命令说明。动态创造、编排模式、DSH 内部压缩和备用模型不在 ACP 中执行。
 - 网页搜索由 AgentRevision 的 `webSearch` 单独授权。Antigravity 主会话通过 `PreToolUse` 检查 `search_web`，只在运行轨迹展示脱敏搜索词和执行状态。子对话不能搜索。ACP 不挂载 DeepSeek 搜索，也不会自动换用其他搜索服务。DSH 的 `web_search` 使用 DeepSeek，兼容单个 `query` 和标准 `queries` 数组。
 - [工具检查线程](src/antigravity/hook-worker.ts)核对主会话的 MCP 调用，轮次结束或取消时同步撤销授权。频道工具在执行前校验所属会话、轮次和授权。检查超时会拒绝调用，并与未授权分开提示。原生工具和子对话由会话驱动检查。
-- [原生子对话](src/antigravity/children.ts)由 agy 委派，沿用 AgentRevision 的 `subagents` 开关和频道子对话列表。1.6.5 在 ACP 上报告 `invoke_subagent` 工具调用，调用完成只表示已委派。每个频道容器只读挂载[生命周期 Hooks](src/antigravity/child-hooks.ts)，按本会话的 `rootConversationId` 核对归属，以创建回执关联子会话，再处理模型、上下行汇报及 `Stop`。只允许分析子会话向所属主会话汇报，不为它创建独立的频道 MCP 凭据。子对话停止由引擎管理。
+- [原生子对话](src/antigravity/children.ts)由 agy 委派，沿用 AgentRevision 的 `subagents` 开关和频道子对话列表。1.6.5 在 ACP 上报告 `invoke_subagent` 工具调用，调用完成只表示已委派。每个频道进程只读访问[生命周期 Hooks](src/antigravity/child-hooks.ts)，按本会话的 `rootConversationId` 核对归属，以创建回执关联子会话，再处理模型、上下行汇报及 `Stop`。只允许分析子会话向所属主会话汇报，不为它创建独立的频道 MCP 凭据。子对话停止由引擎管理。
 - 子对话标题、模型和最终汇报保存在 Core 子对话记录中。ACP 日志库的 `child_activity` 按记录保存脱敏的任务和最近 40 条活动，不读取 agy 的私有会话文件。删除、到期清理和清空频道时一起移除。服务重启不恢复子任务。
 - 每轮最多尝试五条不同消息。部分成功或投递不明后停止继续发送。正常结束却缺少必要回执时，最多再请求两次纠正。支持工具执行期间一次原生追加，其他输入在后续轮次处理。实测原请求可先返回 `end_turn`，驱动等追加请求也结束后再结算。[运行时](src/antigravity/projection.ts)在内存中保留近 40 轮的频道输入、工具状态、投递结果和对端报告的上下文占用。详情展示脱敏后的 NXT 输入文本（最多 16000 字符）及工具参数、结果（各最多 4096 字符），不记录 ACP 原始推理。
 - [AcpJournal](../../packages/storage-sqlite/src/acp.ts) 独占数据根的 `antigravity/sessions.sqlite`，持久化会话映射和收件箱，与 Core 一起备份和恢复。排队事件按编号从 Core 重建，已提交但未确认的请求标为 `uncertain`，不自动重放。仅当 `session/resume` 明确返回 `-32002` 时按原版本新建会话，更新映射并提醒。其他错误不自动重建或换引擎。账号卷内的登录、历史和日志需要单独管理，NXT 的备份、清除频道历史和删除智能体都不删除 Docker 卷里的记录。

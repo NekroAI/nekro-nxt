@@ -7,6 +7,8 @@ import type { AgentModelSelection, AssetService } from '@nekro-nxt/core'
 import type { SqliteCoreRepository, SubConversationRecord } from '@nekro-nxt/storage-sqlite'
 import type { AgentImageDiagnostics, ChannelMemberRelations } from '../session-image-context.js'
 import { readCompactionSettings } from '../compaction-settings.js'
+import { isOfficialImage } from '../command-host.js'
+import { LocalAntigravity } from './local.js'
 import { AntigravityAccount } from './account.js'
 import { ExtensionSessionMountError } from '../persistent-extension-mounts.js'
 import { AcpDriver, AcpReplyError, AcpToolMountError } from './driver.js'
@@ -34,6 +36,7 @@ function catalogOf(settings: ReturnType<typeof availableOptions>, image: boolean
 type Opening = Parameters<AgentSessionDriver['createSession']>[0]
 type Peer = {
   key: string
+  cwd: string
   driver: AcpDriver
   connection: ClientConnection
   close: () => Promise<void>
@@ -52,7 +55,8 @@ const message = (error: unknown) =>
 
 // Bind by immutable revision at creation, then by the persisted local session id, even after the agent changes engines.
 export class SessionRouter implements AgentSessionDriver {
-  private readonly account = new AntigravityAccount()
+  private readonly local: LocalAntigravity | undefined
+  private readonly account: AntigravityAccount
   private changingAccount = false
   private opening = 0
   // Each live Episode has its own ACP transport and timeout domain. Model probes never share a conversation.
@@ -84,7 +88,10 @@ export class SessionRouter implements AgentSessionDriver {
     private readonly members: ChannelMemberRelations,
     private readonly port: AcpPort,
     private readonly launch: AcpLaunch = launchAntigravity,
-  ) {}
+  ) {
+    this.local = isOfficialImage() && launch === launchAntigravity ? new LocalAntigravity(root) : undefined
+    this.account = this.local ? AntigravityAccount.local(this.local) : new AntigravityAccount()
+  }
 
   subscribe(listener: (channel: ChannelId) => void) {
     this.listeners.add(listener)
@@ -116,7 +123,10 @@ export class SessionRouter implements AgentSessionDriver {
     await this.retiring.get(key)
     if (this.disposed || this.changingAccount) throw new AcpConfigError('服务正在重启，请稍后重试。')
     let driver: AcpDriver | undefined
-    const transport = await this.launch(key === 'catalog' ? undefined : (event) => driver?.hook(event) ?? false)
+    const transport = await this.launch(
+      key === 'catalog' ? undefined : (event) => driver?.hook(event) ?? false,
+      this.local,
+    )
     const app = client()
       .onNotification('session/update', ({ params }) => driver?.observe(params))
       .onRequest('session/request_permission', () => ({ outcome: { outcome: 'cancelled' } }))
@@ -148,7 +158,7 @@ export class SessionRouter implements AgentSessionDriver {
       const channel = new AcpChannel(this.repository, this.members, this.assets, capabilities.promptCapabilities ?? {})
       driver = new AcpDriver(
         connection.agent,
-        'readable' in transport.target ? 'host.docker.internal' : '127.0.0.1',
+        !this.local && 'readable' in transport.target ? 'host.docker.internal' : '127.0.0.1',
         this.port,
         channel,
         true,
@@ -164,9 +174,11 @@ export class SessionRouter implements AgentSessionDriver {
           else if (this.launch === launchAntigravity) this.account.checkAfterTurn()
         },
         transport.activate,
+        transport.cwd,
       )
       const peer = {
         key,
+        cwd: transport.cwd ?? '/tmp',
         driver,
         connection,
         close: transport.close,
@@ -224,6 +236,12 @@ export class SessionRouter implements AgentSessionDriver {
   }
   async manageAccount(input: HostApiRequest<'antigravityAccount'>) {
     if (this.disposed || this.changingAccount) throw new AcpConfigError('账号操作尚未结束，请稍后重试。')
+    if (this.local && (input.action === 'status' || input.action === 'install')) {
+      const view = await this.local.installation(input.action === 'install')
+      if (view) return view
+      if (input.action === 'install') return this.account.request({ action: 'status', refresh: true })
+    }
+    if (input.action === 'install') throw new AcpConfigError('请在官方 Docker 镜像中安装 Antigravity。')
     if (input.action === 'status' || input.action === 'usage' || input.action === 'cancel')
       return this.account.request(input)
     if (
@@ -299,11 +317,11 @@ export class SessionRouter implements AgentSessionDriver {
     return task
   }
   private async inspect(model: string) {
-    const { connection, image, audio } = await this.ready()
+    const { connection, image, audio, cwd } = await this.ready()
     const ctx = connection.agent
     const { sessionId, configOptions } = await this.limited(
       connection,
-      ctx.request('session/new', { cwd: '/tmp', mcpServers: [] }),
+      ctx.request('session/new', { cwd, mcpServers: [] }),
     )
     try {
       const settings = await this.limited(
@@ -532,6 +550,7 @@ export class SessionRouter implements AgentSessionDriver {
     clearTimeout(this.timer)
     this.listeners.clear()
     this.alertListeners.clear()
+    await this.local?.dispose()
     await this.account.dispose()
     await Promise.allSettled(this.starting.values())
     await Promise.allSettled(this.runningChecks.values())

@@ -1436,7 +1436,7 @@ export class NekroRuntime {
         ...(options.llmSettingsPath === undefined ? {} : { llmSettingsPath: options.llmSettingsPath }),
         ...(options.llmCredentialPath === undefined ? {} : { llmCredentialPath: options.llmCredentialPath }),
         secrets,
-        credentialPaths: [credentialRoot],
+        credentialPaths: [credentialRoot, path.join(path.dirname(options.coreDatabasePath), 'antigravity', 'profile')],
         ...(options.configureLlm === undefined ? {} : { configureLlm: options.configureLlm }),
         dshPlugins: {
           repository,

@@ -3826,6 +3826,7 @@ export const HostApiContracts = {
     path: '/api/antigravity/account',
     params: EmptyParamsSchema,
     request: z.discriminatedUnion('action', [
+      z.object({ action: z.literal('install') }).strict(),
       z.object({ action: z.literal('status'), refresh: z.boolean().optional() }).strict(),
       z.object({ action: z.literal('start') }).strict(),
       z
@@ -3845,6 +3846,16 @@ export const HostApiContracts = {
       z.object({ action: z.literal('usage'), account: NonEmptyStringSchema }).strict(),
     ]),
     response: z.discriminatedUnion('state', [
+      z
+        .object({
+          state: z.literal('not-installed'),
+          version: NonEmptyStringSchema,
+          bytes: z.number().int().positive(),
+          received: z.number().int().nonnegative(),
+          installing: z.boolean(),
+          failed: z.boolean(),
+        })
+        .strict(),
       z.object({ state: z.literal('signed-out') }).strict(),
       z
         .object({

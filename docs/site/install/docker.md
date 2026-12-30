@@ -69,6 +69,14 @@ NEKRO_IMAGE='nekro-nxt:local' pnpm dist:server
 
 「设置 → 关于」中的「重启服务」会让服务正常关闭后退出，再由容器的重启策略启动。容器需要配置重启策略（例如上面的 `--restart unless-stopped` 或 Compose 中的 `restart: unless-stopped`），否则服务停止后不会自动启动。重启以退出码 75 结束进程，只认非零退出码的 `on-failure` 策略同样有效。智能体也可以请求重启，请求发在频道里，管理员发送 `/ext approve 编号` 或在工坊的「扩展请求」中同意后才会执行。
 
+## 安装 Antigravity
+
+使用 DSH 可以跳过这一步。打开「设置 → 运行引擎 → Antigravity」，点「安装 Antigravity」。服务器会从 Google 下载程序，校验完成后就可以[登录并选择模型](../agents/create.md#登录-antigravity)。沿用上面的启动命令即可，无需增加容器或挂载 Docker 套接字。
+
+支持 Linux x86_64 和 ARM64。数据目录需要允许执行程序。如果提示无法隔离文件访问，请检查运行 Docker 的 Linux 内核是否启用了 Landlock 并支持限制文件截断，容器是否允许使用 Landlock。检查未通过时，Antigravity 无法运行，DSH 仍可使用。
+
+程序保存在 `/data/runtimes/antigravity/`，登录信息和会话保存在 `/data/antigravity/profile/`。重建容器时继续挂载原来的 `/data`，并妥善保护备份。首次从源码部署切换到官方镜像时，需要重新登录。
+
 ## 智能体的命令
 
 镜像里的命令可以使用 `git`、`curl`、`python3`、`pip3`、`node`、`npm`、`jq`、`rg`、`unzip`、`zip`、`xz`、`ssh`、`ps` 和 `ffmpeg`。命令以运行用户（默认 UID 10001）执行，没有 sudo，不能用 apt 安装软件。

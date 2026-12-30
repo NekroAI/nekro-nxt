@@ -4,7 +4,8 @@ import { promisify } from 'node:util'
 import { z } from 'zod'
 import type { HostApiRequest, HostApiResponse } from '@nekro-nxt/contracts'
 import { AcpConfigError } from './model.js'
-import { checkProfile, accountDockerArgs } from './transport.js'
+import type { LocalAntigravity } from './local.js'
+import { checkProfile, accountDockerArgs, channelSettings } from './transport.js'
 
 type Input = HostApiRequest<'antigravityAccount'>
 type View = HostApiResponse<'antigravityAccount'>
@@ -58,11 +59,12 @@ export function quotas(output: string) {
   }
 }
 
-// One fixed CLI subcommand per container. Never expose raw CLI messages or include codes in argv.
-async function launch(command: keyof typeof commands) {
+// One fixed CLI subcommand per process. Never expose raw CLI messages or include codes in argv.
+async function launch(command: keyof typeof commands, local?: LocalAntigravity) {
   const name = 'nxt-agy-account-' + randomUUID()
-  const profile = await checkProfile()
-  const proc = spawn('docker', accountDockerArgs(name, profile, commands[command]), { stdio: 'pipe' })
+  const child = await local?.start(commands[command], channelSettings())
+  const proc =
+    child?.proc ?? spawn('docker', accountDockerArgs(name, await checkProfile(), commands[command]), { stdio: 'pipe' })
   proc.stdin.on('error', () => {})
   let stdout = '',
     stderr = '',
@@ -76,14 +78,17 @@ async function launch(command: keyof typeof commands) {
     proc.once('close', (code) => {
       clearTimeout(timer)
       resolveLink(undefined)
-      resolve({ ok: code === 0 && !stopped, stdout, stderr })
+      const result = { ok: code === 0 && !stopped, stdout, stderr }
+      if (child) void child.closed.then(() => resolve(result))
+      else resolve(result)
     })
   })
   const stop = async () => {
     if (!stopped) {
       stopped = true
       proc.stdin.end()
-      await promisify(execFile)('docker', ['rm', '-f', name], { timeout: 5000 }).catch(() => proc.kill('SIGKILL'))
+      if (child) child.kill()
+      else await promisify(execFile)('docker', ['rm', '-f', name], { timeout: 5000 }).catch(() => proc.kill('SIGKILL'))
     }
     await done
   }
@@ -187,6 +192,9 @@ export class AntigravityAccount {
   private last: Extract<View, { state: 'signed-in' }> | undefined
   private reading: Promise<View> | undefined
   constructor(private readonly run = launch) {}
+  static local(runtime: LocalAntigravity) {
+    return new AntigravityAccount((command) => launch(command, runtime))
+  }
   private async status() {
     const result = await (await this.run('status')).done
     if (!result.ok && /not signed in/i.test(result.stderr + result.stdout)) {
@@ -206,6 +214,7 @@ export class AntigravityAccount {
     await current.process.stop()
   }
   private async execute(input: Input | { action: 'query' }, beforeChange?: () => Promise<void>): Promise<View> {
+    if (input.action === 'install') return fail('请在官方 Docker 镜像中安装 Antigravity。')
     if (input.action === 'finish' || input.action === 'cancel') {
       const attempt = this.pending
       if (!attempt || attempt.id !== input.id) return fail(expired)

@@ -164,12 +164,29 @@ for (const width of [375, 1440]) {
     await installSnapshotHealthRoutes(page, productSnapshot)
     await installWorkspaceRoutes(page, () => productSnapshot)
     await page.route('**/api/snapshot', (route) => route.fulfill({ json: productSnapshot }))
+    let installed = false
+    let attempts = 0
     let logged = false
     let manual = false
     const account = 'observatory@example.invalid'
     const id = 'f0000000-0000-4000-8000-000000000001'
     await page.route('**/api/antigravity/account', (route) => {
       const body = HostApiContracts.antigravityAccount.parseRequest(route.request().postDataJSON())
+      if (!installed) {
+        if (body.action === 'install') attempts++
+        else if (attempts === 2) installed = true
+        if (!installed)
+          return route.fulfill({
+            json: {
+              state: 'not-installed',
+              version: '1.0.0',
+              bytes: 100000000,
+              received: attempts === 2 ? 50000000 : 0,
+              installing: attempts === 2,
+              failed: attempts === 1,
+            },
+          })
+      }
       if (body.action === 'status' && body.refresh) manual = true
       if (body.action === 'start')
         return route.fulfill({
@@ -212,6 +229,13 @@ for (const width of [375, 1440]) {
     await expect(page.getByRole('radiogroup', { name: '运行引擎' })).toBeVisible()
     await page.screenshot({ path: '.local/engines-' + width + '.png', animations: 'disabled' })
     await page.getByRole('radio', { name: 'Antigravity' }).click()
+    await expect(button('安装 Antigravity')).toBeVisible()
+    await fits()
+    await page.screenshot({ path: '.local/agy-install-' + width + '.png', animations: 'disabled' })
+    await button('安装 Antigravity').click()
+    await expect(page.getByText(/安装失败/)).toBeVisible()
+    await button('重新安装').click()
+    await expect(page.getByText('正在下载 50%')).toBeVisible()
     await expect(button('登录 Antigravity')).toBeVisible()
     await expect(page.getByText(/独立账号|系统 agy|试验账号/)).toHaveCount(0)
     await button('刷新状态').click()

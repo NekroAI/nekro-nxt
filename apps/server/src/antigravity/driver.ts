@@ -82,6 +82,7 @@ export class AcpDriver implements AgentSessionDriver {
     private readonly disconnect?: () => void,
     private readonly afterTurn?: (failure?: Error) => void,
     private readonly activateHooks?: (remote: string, signal: AbortSignal) => void,
+    private readonly cwd = '/tmp',
   ) {}
 
   hook(event: ChildHook) {
@@ -162,7 +163,7 @@ export class AcpDriver implements AgentSessionDriver {
     let remote: string | undefined
     try {
       const config = {
-        cwd: '/tmp',
+        cwd: this.cwd,
         mcpServers: [bridge.config],
         _meta: { antigravity: { systemPrompt: { append: prompt } } },
       }

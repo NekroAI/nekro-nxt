@@ -9,7 +9,10 @@ const invalid = '{"decision":"deny","reason":"无法识别工具请求，本次�
 const unavailable = '{"decision":"deny","reason":"暂时无法检查工具权限，本次未执行。请稍后重试。"}'
 
 // A slow synchronous host query must not exhaust the CLI hook deadline for channel replies.
-export async function openChildHooks(receive: HookReceiver) {
+export async function openChildHooks(
+  receive: HookReceiver,
+  host: 'host.docker.internal' | '127.0.0.1' = 'host.docker.internal',
+) {
   const token = randomBytes(32).toString('hex')
   const source = new URL(import.meta.url).pathname.endsWith('.ts')
   const worker = new Worker(new URL(source ? './hook-worker.ts' : './antigravity/hook-worker.mjs', import.meta.url), {
@@ -39,7 +42,9 @@ export async function openChildHooks(receive: HookReceiver) {
     worker.postMessage({ id, allow })
   })
   const send =
-    'exec 3<>/dev/tcp/host.docker.internal/' +
+    'exec 3<>/dev/tcp/' +
+    host +
+    '/' +
     address.port +
     ' && { echo ' +
     token +
