@@ -29,6 +29,7 @@ const imageFlags = (messages: readonly Pick<Message, 'content'>[]): boolean[] =>
 
 /** A vision route that accepts at most one image per request and, like the real routes, names how many to drop. */
 class ImageBudgetModel extends LlmAdapter {
+  refuse = false
   readonly calls: GenerateOptions[] = []
   override resolveModel(provider: string, model: string) {
     return Promise.resolve({ provider, id: model, name: model, inputModalities: ['text', 'image'] as const })
@@ -37,6 +38,12 @@ class ImageBudgetModel extends LlmAdapter {
     await Promise.resolve()
     this.calls.push(options)
     const retained = imageFlags(options.messages).filter((offloaded) => !offloaded).length
+    if (retained && this.refuse)
+      throw new LlmError(
+        'The image is too large to process: its width and height must each be at most 4096 pixels.',
+        'INVALID_REQUEST',
+        { status: 400 },
+      )
     if (retained > RETAINED_IMAGE_LIMIT) {
       throw new LlmError('Fixture route image budget exceeded.', IMAGE_OFFLOAD_REQUIRED_CODE, {
         offloadImages: retained - RETAINED_IMAGE_LIMIT,
@@ -145,10 +152,42 @@ const fixture = async () => {
     })
     await host.whenIdle(sessionId)
   }
-  return { model, images, start, send }
+  const removeImage = async (index: number) => {
+    const part = images[index]
+    if (part?.type !== 'image') throw new Error('missing fixture')
+    await rm(assetService.blobPath(repository.getAssetById(part.assetId)!))
+  }
+  return { model, images, start, send, removeImage }
 }
 
 describe('image offload', () => {
+  it('keeps neighboring text and images and offloads a lost blob on resume', async () => {
+    const f = await fixture()
+    const first = await f.start()
+    await f.removeImage(0)
+    await f.send(first.host, first.sessionId, 'missing', [
+      f.images[0]!,
+      { type: 'text', text: '保留正文' },
+      f.images[1]!,
+    ])
+    expect(imageFlags(f.model.calls[0]!.messages)).toEqual([false])
+    expect(JSON.stringify(f.model.calls[0]!.messages)).toContain('文件已丢失')
+    expect(JSON.stringify(f.model.calls[0]!.messages)).toContain('保留正文')
+    await first.host.dispose()
+    await f.removeImage(1)
+    const second = await f.start()
+    expect(imageFlags(second.agent.session.deriveMessages())).toEqual([true])
+    await f.send(second.host, second.sessionId, 'after', [f.images[2]!])
+    expect(imageFlags(f.model.calls.at(-1)!.messages)).toEqual([true, false])
+  })
+
+  it('retries without a uniquely identifiable image after a provider dimension rejection', async () => {
+    const f = await fixture()
+    const first = await f.start()
+    f.model.refuse = true
+    await f.send(first.host, first.sessionId, 'long', [{ type: 'text', text: '长图' }, f.images[0]!])
+    expect(f.model.calls.map((call) => imageFlags(call.messages))).toEqual([[false], [true]])
+  })
   it('drops the oldest images when the route is over its budget, retries, and keeps the choice on resume', async () => {
     const f = await fixture()
     const first = await f.start()

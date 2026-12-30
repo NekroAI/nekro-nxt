@@ -1,3 +1,5 @@
+import sharp from 'sharp'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import type { ContentBlock, PromptCapabilities } from '@agentclientprotocol/sdk'
 import type { AgentSessionDriver } from '@nekro-nxt/channel-runtime'
@@ -10,7 +12,7 @@ import {
   type MessagePart,
   type LogicalMessageId,
 } from '@nekro-nxt/contracts'
-import type { AssetService, ChannelEventRecord } from '@nekro-nxt/core'
+import type { AssetRecord, AssetService, ChannelEventRecord } from '@nekro-nxt/core'
 import type { SqliteCoreRepository } from '@nekro-nxt/storage-sqlite'
 import { selectBacklog, foldedBacklogNotice } from '../backlog-budget.js'
 import { ChannelPrompts } from '../channel-prompts.js'
@@ -18,6 +20,7 @@ import { compilePersonaDocument, PERSONA_REFERENCE_PROTOCOL, assertChannelAssetA
 import { memberNoteAttachments } from '../member-notes.js'
 import { formatContextTime } from '../scheduled-tasks.js'
 import {
+  REQUEST_IMAGE_MAX_SIDE,
   historyEntryLine,
   historyPartsText,
   memberLabel,
@@ -82,19 +85,37 @@ export class AcpChannel {
   get supportsImage() {
     return this.capabilities.image === true
   }
+  private async readPicture(asset: AssetRecord) {
+    if (!['image/png', 'image/apng', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'].includes(asset.mediaType))
+      throw new Error('图片格式暂不支持。')
+    const data = await readFile(this.assets.blobPath(asset))
+    if (
+      data.byteLength !== asset.byteSize ||
+      'sha256:' + createHash('sha256').update(data).digest('hex') !== asset.contentDigest
+    )
+      throw new Error('图片内容与资源记录不一致。')
+    const image = sharp(data, { pages: 1, limitInputPixels: 100_000_000 })
+    const { width, height } = await image.metadata()
+    if (!width || !height) throw new Error('无法读取图片尺寸。')
+    const side = REQUEST_IMAGE_MAX_SIDE
+    if (['image/jpeg', 'image/png', 'image/webp'].includes(asset.mediaType) && Math.max(width, height) <= side)
+      return { bytes: data, mimeType: asset.mediaType }
+    const bytes = await image
+      .resize({ width: side, height: side, fit: 'inside', withoutEnlargement: true })
+      .png()
+      .toBuffer()
+    return { bytes, mimeType: 'image/png' }
+  }
+
   async inspectImage(channel: ChannelId, assetId: Parameters<typeof this.repository.getAssetById>[0]) {
     if (!this.supportsImage || !this.repository.canAccessAsset(assetId, channel))
       throw new Error('频道无法查看此图片。')
     const asset = this.repository.getAssetById(assetId)
-    if (
-      !asset ||
-      asset.byteSize > 4 * 1024 * 1024 ||
-      !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(asset.mediaType)
-    )
+    if (!asset || asset.byteSize > 4 * 1024 * 1024 || !asset.mediaType.startsWith('image/'))
       throw new Error('图片不可用。')
-    const bytes = await readFile(this.assets.blobPath(asset))
-    if (bytes.length !== asset.byteSize) throw new Error('图片大小不一致。')
-    return { type: 'image' as const, data: bytes.toString('base64'), mimeType: asset.mediaType }
+    const { bytes, mimeType } = await this.readPicture(asset)
+    if (bytes.length > 4 * 1024 * 1024) throw new Error('图片过大。')
+    return { type: 'image' as const, data: bytes.toString('base64'), mimeType }
   }
 
   requireMember(channel: ChannelId, member: ChannelMemberId) {
@@ -201,13 +222,24 @@ export class AcpChannel {
           !record.mediaType.startsWith(part.type + '/')
         )
           continue
-        const bytes = await readFile(this.assets.blobPath(record))
-        if (bytes.length !== record.byteSize) throw new Error('附件大小不一致。')
+        let mediaPart
+        try {
+          mediaPart =
+            part.type === 'image'
+              ? await this.readPicture(record)
+              : { bytes: await readFile(this.assets.blobPath(record)), mimeType: record.mediaType }
+          if (part.type === 'audio' && mediaPart.bytes.length !== record.byteSize) throw new Error('附件大小不一致。')
+        } catch {
+          lines.push(`〔附件 ${record.id} 暂时无法读取〕`)
+          continue
+        }
+        const { bytes, mimeType } = mediaPart
+        if (bytes.length > budget) continue
         seen.add(record.contentDigest)
         budget -= bytes.length
         media.push(
           { type: 'text', text: '〔附件 ' + part.assetId + '〕' },
-          { type: part.type, mimeType: record.mediaType, data: bytes.toString('base64') },
+          { type: part.type, mimeType, data: bytes.toString('base64') },
         )
       }
     }

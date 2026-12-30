@@ -364,7 +364,17 @@ describe('NekroAssetAttachmentStore', () => {
         requestImageRoot: path.join(root, 'request-images'),
       })
       const first = await store.refForAsset(asset)
+      const apng = await store.refForAsset({ ...asset, mediaType: 'image/apng' })
+      expect(apng.mediaType).toBe('image/png')
+      expect(await store.projectImage({ ...asset, mediaType: 'image/bmp' })).toMatchObject({
+        type: 'text',
+        text: `[图片 ${asset.id}，暂时无法读取]`,
+      })
       await rm(assetService.blobPath(asset))
+      expect(await store.projectImage(asset)).toMatchObject({
+        type: 'text',
+        text: `[图片 ${asset.id}，文件已丢失]`,
+      })
       await expect(store.refForAsset(asset, undefined, 'low')).resolves.toMatchObject({
         width: first.width,
         height: first.height,

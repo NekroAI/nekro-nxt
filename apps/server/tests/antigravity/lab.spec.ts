@@ -3,7 +3,7 @@ import sharp from 'sharp'
 import { encodeSpeechWav } from '../../src/speech-audio.js'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, rm } from 'node:fs/promises'
 import { ChannelRuntimeProjectionSchema } from '@nekro-nxt/contracts'
 import { agent, RequestError, type ContentBlock, type McpServerHttp } from '@agentclientprotocol/sdk'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
@@ -732,6 +732,21 @@ it('embeds only authorized media once per input and keeps a text reference when 
     expect(repository.canAccessAsset(assetId, second)).toBe(false)
     await driver.whenIdle(await receive(second, '查阅图片'))
     expect(inspected).toEqual([true, true, false])
+    const lost = await createChannelAssetFromBytes({
+      channelId: second,
+      assets: repository,
+      assetService: assets,
+      bytes: data,
+    })
+    await rm(assets.blobPath(repository.getAssetById(lost.assetId)!))
+    await driver.whenIdle(
+      await receive(second, [
+        { type: 'text', text: '保留正文' },
+        { type: 'image', assetId: lost.assetId },
+      ]),
+    )
+    expect(seen[3]?.[0]).toHaveProperty('text', expect.stringContaining('暂时无法读取'))
+    expect(seen[3]?.[0]).toHaveProperty('text', expect.stringContaining('保留正文'))
     expect(JSON.stringify(driver.snapshot('acp-' + driver.turns[0]!.episodeId))).not.toContain(data.toString('base64'))
   })
 })

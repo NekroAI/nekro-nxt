@@ -4168,6 +4168,17 @@ export class DshHostRuntime implements AgentSessionDriver {
     compaction.setVisualRestore((result, agent) =>
       this.#imageContext.restoreVisualContext(agent, String(result.compactionId)),
     )
+    context.on('agent/request-error', async ({ agent, failure }, next) => {
+      const sizeRefused =
+        failure.status === 400 &&
+        /image is too large|image dimensions? (?:exceed|too large)|width and height must each be at most/i.test(
+          failure.message,
+        )
+      if (!sizeRefused && failure.code !== 'TRANSPORT') return next()
+      const attachments = requireNekroAssetAttachmentStore(this.#context.attachments)
+      if (await attachments.offloadUnavailable(agent.session, sizeRefused)) return { kind: 'retry' as const }
+      return next()
+    })
     this.#mountModelFallback(context)
     compaction.setModelChoice((agent) => {
       const revision = this.#sessions.get(String(agent.id))?.revision
@@ -5665,6 +5676,8 @@ export class DshHostRuntime implements AgentSessionDriver {
       )
     }
     if (supportsImage) this.#sessions.require(sessionId).imageInput = true
+    if (persisted)
+      await requireNekroAssetAttachmentStore(this.#context.attachments).offloadUnavailable(handle.agent.session)
     await this.#imageContext.restoreLatestPendingVisualContext(handle.agent)
     const hasHandoffMessage =
       input.handoff !== undefined &&
@@ -6986,7 +6999,8 @@ export class DshHostRuntime implements AgentSessionDriver {
         if (asset === undefined || !asset.mediaType.startsWith('image/')) {
           throw new Error(`资源 ${part.assetId} 不是可用的图片。`)
         }
-        content.push({ type: 'image', attachment: await attachments.refForAsset(asset, undefined, 'auto') })
+        const attachment = await attachments.projectImage(asset)
+        content.push('type' in attachment ? attachment : { type: 'image', attachment })
       }
     }
     const messages = [createUserMessage({ content, source: { kind: 'user' } })]

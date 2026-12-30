@@ -48,7 +48,7 @@ import type {
   ChannelEventRecord,
 } from '@nekro-nxt/core'
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import sharp, { type Metadata as SharpMetadata } from 'sharp'
 import { z } from 'zod'
@@ -62,6 +62,8 @@ import {
   roomyTarget,
   visibleImageCount,
   type CompactionBudget,
+  type OffloadableSession,
+  type ImageOffloadTarget,
 } from './compaction-pressure.js'
 import { projectTokenUsage } from './token-usage.js'
 import {
@@ -118,8 +120,9 @@ export interface AgentImageDiagnostics {
 export const stillRequestImage = async (
   version: RequestImageAttachment,
   policy: ImageRequestTarget,
+  forceStill = false,
 ): Promise<RequestImageAttachment> => {
-  if (version.mediaType !== 'image/gif') return version
+  if (!forceStill && version.mediaType !== 'image/gif') return version
   const frame = sharp(version.data, { pages: 1 })
   let encoded = await frame.clone().png().toBuffer({ resolveWithObject: true })
   let mediaType: 'image/png' | 'image/webp' = 'image/png'
@@ -274,6 +277,8 @@ export class NekroAssetAttachmentStore extends AttachmentStore {
     // sharp given a file path keeps the blob open on Windows after it finishes; a buffer leaves no handle behind.
     const data = verifiedData ?? (await readFile(this.assetService.blobPath(asset)))
     if (data.byteLength !== asset.byteSize) throw new Error('图片文件大小与资源记录不一致。')
+    if (!verifiedData && 'sha256:' + createHash('sha256').update(data).digest('hex') !== asset.contentDigest)
+      throw new Error('图片内容与资源记录不一致。')
     const { width, height } = await sharp(data).metadata()
     if (!width || !height) throw new Error(`Asset image dimensions are unavailable: ${asset.id}`)
     const dimensions = { width, height }
@@ -295,7 +300,10 @@ export class NekroAssetAttachmentStore extends AttachmentStore {
     name?: string,
     detail: 'low' | 'auto' | 'high' = 'auto',
   ): Promise<ImageAttachmentRef> {
-    const mediaType = DshImageMediaTypeSchema.parse(asset.mediaType)
+    // APNG has a PNG header. Encode its first frame for the model, retaining the original asset.
+    const parsed = DshImageMediaTypeSchema.safeParse(asset.mediaType === 'image/apng' ? 'image/png' : asset.mediaType)
+    if (!parsed.success) throw new Error(`图片 ${asset.id} 的格式暂不支持（${asset.mediaType}）。`)
+    const mediaType = parsed.data
     const metadata = await this.dimensions(asset)
     return {
       attachmentId: nekroImageAttachmentId(asset.id, effectiveImageDetail(detail)),
@@ -305,6 +313,55 @@ export class NekroAssetAttachmentStore extends AttachmentStore {
       height: metadata.height,
       ...(name === undefined ? {} : { name: path.basename(name) }),
     }
+  }
+
+  /** A cached size does not prove the blob is still present. Only omit the affected picture. */
+  async projectImage(asset: AssetRecord, name?: string, detail: AttachmentImageDetail = 'auto') {
+    try {
+      if (this.dimensionCache.has(asset.contentDigest)) {
+        const file = await stat(this.assetService.blobPath(asset))
+        if (!file.isFile() || file.size !== asset.byteSize) throw new Error('图片大小不一致。')
+      }
+      return await this.refForAsset(asset, name, detail)
+    } catch (error) {
+      const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT'
+      const reason = missing ? '文件已丢失' : '暂时无法读取'
+      console.warn(`[nekro-nxt] 图片 ${asset.id}（${asset.mediaType}）${reason}`)
+      return { type: 'text' as const, text: `[图片 ${asset.id}，${reason}]` }
+    }
+  }
+
+  /** On resume, drop unavailable images from the model context without changing the channel history. */
+  async offloadUnavailable(session: OffloadableSession, refusedSize = false) {
+    const targets: ImageOffloadTarget[] = []
+    const checked = new Map<AssetId, boolean>()
+    const pictures: ImageOffloadTarget[] = []
+    for (const seq of session.surface.nodes) {
+      const event = session.eventAt(seq)
+      if (event?.type !== 'user/message' && event?.type !== 'tool/result') continue
+      const message = session.deriveEventMessage(event)
+      if (!message) continue
+      const imageIndexes: number[] = []
+      let index = -1
+      for (const block of message.content) {
+        if (block.type !== 'image') continue
+        index++
+        if (block.offloaded) continue
+        const id = parseNekroImageAttachmentId(block.attachment?.attachmentId)?.assetId
+        if (!id) continue
+        if (refusedSize) pictures.push({ seq, imageIndexes: [index] })
+        if (!checked.has(id)) {
+          const asset = this.assets.getAssetById(id)
+          checked.set(id, !!asset && !('type' in (await this.projectImage(asset))))
+        }
+        if (!checked.get(id)) imageIndexes.push(index)
+      }
+      if (imageIndexes.length) targets.push({ seq, imageIndexes })
+    }
+    // A provider's content indices are not session indices. Never guess among several good pictures.
+    if (!targets.length && pictures.length === 1) targets.push(...pictures)
+    if (targets.length) session.append('image/offload', { targets })
+    return targets.length > 0
   }
 
   /** A tool result picture at high detail: the original, at most 2048 px on the long side. */
@@ -358,6 +415,7 @@ export class NekroAssetAttachmentStore extends AttachmentStore {
     const version = await stillRequestImage(
       await readRequestImageFile(this.requestImageRoot, stored, effectivePolicy, signal),
       effectivePolicy,
+      asset.mediaType === 'image/apng',
     )
     // The DeepSeek upload index requires sha256: attachment IDs. Preserve the variant key for valid references.
     return { ...version, attachment: { ...version.attachment, attachmentId: AttachmentId(asset.contentDigest) } }
@@ -1349,11 +1407,16 @@ export class SessionImageContext {
           return
         }
         const detail = this.#sessions.get(String(sessionId))?.revision?.imagePolicy.history.detail ?? 'auto'
-        const attachment = await requireNekroAssetAttachmentStore(this.#context.attachments).refForAsset(
+        const attachment = await requireNekroAssetAttachmentStore(this.#context.attachments).projectImage(
           asset,
           alt,
           detail,
         )
+        if ('type' in attachment) {
+          if (imageStats) imageStats.skippedCount++
+          blocks.push(attachment)
+          return
+        }
         blocks.push({ type: 'image', attachment })
         visibleDigests.add(asset.contentDigest)
         if (imageStats) imageStats.injectedCount += 1
