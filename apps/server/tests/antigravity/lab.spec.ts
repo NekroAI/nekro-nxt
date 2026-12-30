@@ -973,6 +973,83 @@ it('uses a controlled task clock to fire a scoped reminder once and enforces own
   )
 })
 
+it('leaves ordinary smart-channel traffic in history once the steering window closes, including after restart', async () => {
+  const { remote, started, unblock, prompts } = fixture()
+  await withTrialFiles(async (directory) => {
+    await withLab(
+      remote,
+      async ({ first, core, repository, receive, driver, member, runtime }) => {
+        const requester = member(first, '小夏')
+        const other = member(first, '小林')
+        core.replaceBinding({
+          channelId: first,
+          agentId: repository.getBinding(first)!.agentId,
+          triggerPolicy: 'smart',
+          responseTiming: { debounceSeconds: 0, attentionWake: false },
+        })
+        const id = await receive(first, '发完待机', requester, true)
+        await started.promise
+        try {
+          for (let n = 0; n < 28; n++) await receive(first, '旁白' + n + '。', other)
+          expect(driver.snapshot(id).pendingInjectCount).toBe(0)
+          expect(runtime.listPendingContext(first).items).toEqual([])
+        } finally {
+          unblock.resolve()
+        }
+        await driver.whenIdle(id)
+        expect(prompts).toHaveLength(1)
+        expect(driver.turns).toHaveLength(1)
+      },
+      { directory, steer: () => true },
+    )
+    await withLab(
+      remote,
+      async ({ first, driver, member, receive }) => {
+        expect(prompts).toHaveLength(1)
+        const id = await receive(first, '请接着说', member(first, '小夏'), true)
+        await driver.whenIdle(id)
+        expect(prompts).toHaveLength(2)
+        expect(prompts[1]).toContain('请接着说')
+        expect(prompts[1]).toContain('旁白27。')
+        expect(prompts[1]?.match(/旁白\d+。/gu)).toHaveLength(28)
+        await driver.whenIdle(await receive(first, '小星今天好', member(first, '小林')))
+        expect(prompts).toHaveLength(3)
+        expect(prompts[2]).not.toContain('旁白')
+      },
+      { directory },
+    )
+  })
+})
+
+it('batches successive requests from the same sender and separates another sender', async () => {
+  const { remote, started, unblock, prompts } = fixture()
+  await withLab(
+    remote,
+    async ({ first, receive, driver, member, adapter }) => {
+      const id = await receive(first, '发完待机')
+      await started.promise
+      const a = member(first, '小夏')
+      const b = member(first, '小林')
+      try {
+        await receive(first, '甲一', a)
+        await receive(first, '甲二', a)
+        await receive(first, '乙一', b)
+        expect(driver.snapshot(id).pendingInjectCount).toBe(3)
+      } finally {
+        unblock.resolve()
+      }
+      await driver.whenIdle(id)
+      expect(prompts).toHaveLength(3)
+      expect(prompts[1]).toMatch(/甲一[\s\S]*甲二/u)
+      expect(prompts[1]).not.toContain('乙一')
+      expect(prompts[2]).toContain('乙一')
+      expect(driver.snapshot(id).turns[1]?.inputs?.[0]?.eventCount).toBe(2)
+      expect(adapter.deliveries).toHaveLength(3)
+    },
+    { steer: () => true },
+  )
+})
+
 it('keeps a burst in order while a single steering request is outstanding', async () => {
   const { remote, started, unblock, prompts } = fixture()
   await withLab(
@@ -981,12 +1058,10 @@ it('keeps a burst in order while a single steering request is outstanding', asyn
       const id = await receive(first, '等补充')
       await started.promise
       const burst = Array.from({ length: 10 }, (_, i) => '后续消息' + i)
-      let batches = 0
       try {
         await receive(first, '新条件')
         await Promise.all(burst.map((text) => receive(first, text)))
         const pending = driver.listPendingAdmissions(id)
-        batches = pending.length
         expect(pending.flatMap((a) => a.channelEventIds)).toHaveLength(10)
       } finally {
         unblock.resolve()
@@ -999,7 +1074,7 @@ it('keeps a burst in order while a single steering request is outstanding', asyn
           .map((p) => p.split('：').at(-1)),
       ).toEqual(burst)
       expect(driver.responses.filter((r) => r.request === 'steer')).toHaveLength(1)
-      expect(adapter.deliveries).toHaveLength(1 + batches)
+      expect(adapter.deliveries).toHaveLength(2)
       expect(driver.listPendingAdmissions(id)).toHaveLength(0)
     },
     { steer: () => true },

@@ -452,6 +452,11 @@ export class SessionRouter implements AgentSessionDriver {
     const eventId = this.current(id)?.sessions.get(id)?.active?.triggerEventId
     return eventId ? { kind: 'channel-event', eventId } : { kind: 'unknown' }
   }
+  canInjectContext(id: string) {
+    return isAcpSession(id)
+      ? this.current(id)?.canInjectContext(id) === true
+      : (this.dsh.canInjectContext?.(id) ?? true)
+  }
   admissionMode(id: string) {
     if (!isAcpSession(id) && this.dsh.admissionMode) return this.dsh.admissionMode(id)
     return this.sessionStatus(id) === 'running' ? ('inject' as const) : ('followup' as const)

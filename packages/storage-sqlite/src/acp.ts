@@ -133,6 +133,7 @@ export class AcpJournal {
   accept(episode: EpisodeId, input: Admission) {
     const events = JSON.stringify(input.events.map((e) => e.id))
     const context = JSON.stringify({
+      mode: input.mode,
       replyRequired: input.replyRequired,
       triggerEventId: input.triggerEventId,
       wakeNote: input.wakeNote,
@@ -167,6 +168,19 @@ export class AcpJournal {
     return this.db.prepare('SELECT state FROM inbox WHERE id=? AND episode=?').get(id, episode)?.['state']
   }
 
+  // A single prompt may cover several durable admissions. Never leave a half-submitted batch on restart.
+  markBatch(ids: readonly AdmissionId[], state: 'submitted' | 'completed' | 'cancelled' | 'uncertain') {
+    if (ids.length === 1) return this.mark(ids[0]!, state)
+    this.db.exec('BEGIN')
+    try {
+      for (const id of ids) this.mark(id, state)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   mark(id: AdmissionId, state: 'submitted' | 'completed' | 'cancelled' | 'uncertain') {
     const expected = state === 'submitted' ? 'queued' : 'submitted'
     const result = this.db
@@ -196,6 +210,7 @@ export class AcpJournal {
         })
         const context = z
           .object({
+            mode: z.enum(['inject', 'followup']).optional(),
             replyRequired: z.boolean(),
             triggerEventId: ChannelEventIdSchema.optional(),
             wakeNote: z.string().optional(),
@@ -208,7 +223,7 @@ export class AcpJournal {
           dshSessionId: localId,
           admissionId: AdmissionIdSchema.parse(row['id']),
           events,
-          mode: 'followup',
+          mode: context.mode ?? 'followup',
           replyRequired: context.replyRequired,
           ...(context.triggerEventId && ids.includes(context.triggerEventId)
             ? { triggerEventId: context.triggerEventId }

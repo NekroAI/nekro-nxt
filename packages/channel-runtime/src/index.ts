@@ -321,6 +321,8 @@ export interface AgentSessionDriver {
     readonly targetRevision: AgentRevisionRecord
   }): Promise<void>
   sessionStatus(dshSessionId: string): 'idle' | 'running'
+  /** Leave ordinary traffic in channel history if it cannot join the live turn. */
+  canInjectContext?(dshSessionId: string): boolean
   /** Keep a new channel request out of a host-owned continuation turn. */
   admissionMode?(dshSessionId: string): AdmissionRecord['mode']
   /** Whether context occupancy warrants idle rollover. Without a measurement, keep the current session. */
@@ -878,7 +880,15 @@ export class ChannelRuntime {
       return
     }
     if (!strong && mid === undefined) {
-      if (running) await this.#withLane(binding.channelId, binding.agentId, () => this.#admit(binding, event))
+      if (running)
+        await this.#withLane(binding.channelId, binding.agentId, async () => {
+          // Recheck inside the lane: the tool or turn may have finished while this message waited.
+          if (this.#sessionDriver.canInjectContext) {
+            const sessionId = this.#runtimeRepository.getActiveEpisode(binding.channelId, binding.agentId)?.dshSessionId
+            if (!sessionId || !this.#sessionDriver.canInjectContext(sessionId)) return
+          }
+          await this.#admit(binding, event)
+        })
       return
     }
     this.#timing.cancelWait(lane)

@@ -14,6 +14,52 @@ import type { AcpJournal } from '@nekro-nxt/storage-sqlite'
 import { AcpProjection } from './projection.js'
 
 type Admission = Parameters<AgentSessionDriver['admit']>[0]
+// A smart wake and a scheduled job may start work without imposing a reply obligation.
+const wakes = (input: Admission) =>
+  input.replyRequired ||
+  input.wakeNote !== undefined ||
+  input.events.some((event) => event.kind === 'control' && event.facts?.['extensionJob'] !== undefined)
+
+const trigger = (input: Admission) => input.events.find((event) => event.id === input.triggerEventId)
+
+// Keep explicit followups (including a fresh wake after stop), other requesters and jobs separate.
+function takeBatch(queue: Admission[]) {
+  const at = queue.findIndex(wakes)
+  if (at < 0) return
+  const wake = queue[at]!
+  const origin = trigger(wake)
+  let end = at + 1
+  while (end < queue.length) {
+    const next = queue[end]!
+    if (wakes(next)) {
+      const event = trigger(next)
+      if (
+        wake.mode !== 'inject' ||
+        next.mode !== 'inject' ||
+        origin?.kind !== 'message-created' ||
+        event?.kind !== 'message-created' ||
+        event.senderMemberId !== origin.senderMemberId ||
+        next.wakeNote !== wake.wakeNote ||
+        next.replyRequired !== wake.replyRequired ||
+        !wake.replyRequired ||
+        end - at >= 20
+      )
+        break
+    }
+    end++
+  }
+  const batch = queue.splice(0, end)
+  const input: Admission =
+    batch.length === 1
+      ? wake
+      : {
+          ...wake,
+          events: batch.flatMap((item) => item.events),
+          annotations: new Map(batch.flatMap((item) => [...(item.annotations ?? [])])),
+        }
+  return { input, ids: batch.map((item) => item.admissionId) }
+}
+
 type Opening = Parameters<AgentSessionDriver['createSession']>[0]
 type Response = SendMessageResult['status'] | 'cancelled' | 'finished' | 'none'
 export class AcpReplyError extends Error {}
@@ -295,7 +341,7 @@ export class AcpDriver implements AgentSessionDriver {
 
   snapshot(id: string) {
     const s = this.require(id)
-    return s.projection.snapshot(!!s.draining, s.pending.length)
+    return s.projection.snapshot(!!s.draining, s.pending.filter(wakes).length)
   }
 
   private async prompt(
@@ -339,7 +385,7 @@ export class AcpDriver implements AgentSessionDriver {
     }
   }
 
-  private async runTurn(s: Session, input: Admission) {
+  private async runTurn(s: Session, input: Admission, ids: readonly AdmissionId[]) {
     const turn: ActiveTurn = {
       triggerEventId: input.events.find((e) => e.id === input.triggerEventId)?.id,
       id: input.admissionId,
@@ -354,7 +400,7 @@ export class AcpDriver implements AgentSessionDriver {
       calls: 0,
       replyRequired: input.replyRequired,
     }
-    this.journal.mark(turn.id, 'submitted')
+    this.journal.markBatch(ids, 'submitted')
     s.active = turn
     s.projection.begin(input)
     if (this.turns.length > 200) this.turns.splice(0, this.turns.length - 200)
@@ -427,19 +473,20 @@ export class AcpDriver implements AgentSessionDriver {
         produced,
       )
       const state = reason === 'completed' ? 'completed' : reason === 'interrupted' ? 'cancelled' : 'uncertain'
-      this.journal.mark(turn.id, state)
-      if (turn.steering) this.journal.mark(turn.steering.id, state)
+      this.journal.markBatch(turn.steering ? [...ids, turn.steering.id] : ids, state)
     }
   }
 
   private async drain(s: Session) {
     try {
       while (s.pending.length && !s.closed) {
+        const batch = takeBatch(s.pending)
+        if (!batch) return
         try {
-          if (!(await this.runTurn(s, s.pending.shift()!))) return
+          if (!(await this.runTurn(s, batch.input, batch.ids))) return
         } catch (error) {
           // A completed but unanswered prompt is a local protocol failure. Already queued questions still run.
-          if (!(error instanceof AcpReplyError) || s.pending.length === 0) throw error
+          if (!(error instanceof AcpReplyError) || !s.pending.some(wakes)) throw error
         }
       }
     } catch (error) {
@@ -450,25 +497,29 @@ export class AcpDriver implements AgentSessionDriver {
       this.changed(s.owner.channelId)
     }
   }
+  canInjectContext(id: string) {
+    const s = this.require(id)
+    const turn = s.active
+    return !!(
+      turn?.accepting &&
+      turn.result === 'none' &&
+      !turn.sealed &&
+      turn.calls === 0 &&
+      !turn.steering &&
+      !turn.abort.signal.aborted &&
+      !s.pending.length &&
+      this.shouldSteer?.(s.owner.channelId)
+    )
+  }
+
   admit(input: Admission) {
     const s = this.require(input.dshSessionId)
     if (s.failed && !(s.failed instanceof AcpReplyError)) throw new Error('Antigravity 会话中断，请重试。')
     if (!input.events.length || input.events.some((e) => e.channelId !== s.owner.channelId))
       throw new Error('输入与频道不匹配。')
     if (this.journal.accept(s.owner.episodeId, input)) {
-      delete s.failed
       const turn = s.active
-      if (
-        input.mode === 'inject' &&
-        this.shouldSteer?.(s.owner.channelId) &&
-        turn?.accepting &&
-        turn.result === 'none' &&
-        !turn.sealed &&
-        turn.calls === 0 &&
-        !turn.steering &&
-        !turn.abort.signal.aborted &&
-        !s.pending.length
-      ) {
+      if (turn && input.mode === 'inject' && this.canInjectContext(input.dshSessionId)) {
         this.journal.mark(input.admissionId, 'submitted')
         turn.replyRequired ||= input.replyRequired
         s.projection.append(input, turn.replyRequired)
@@ -476,7 +527,12 @@ export class AcpDriver implements AgentSessionDriver {
       } else {
         s.pending.push(input)
         // Acknowledge durable receipt immediately; a stopped inbox waits for the next arrival.
-        s.draining ??= this.drain(s)
+        // The steering window may close after the runtime checked it. A context-only admission
+        // stays durable for the next genuine wake, including after restart, without starting a prompt.
+        if (wakes(input)) {
+          delete s.failed
+          s.draining ??= this.drain(s)
+        }
       }
     }
     this.changed(s.owner.channelId)
@@ -497,11 +553,13 @@ export class AcpDriver implements AgentSessionDriver {
     return this.journal.state(this.require(id).owner.episodeId, key) ? 'acp-' + key : undefined
   }
   listPendingAdmissions(id: string) {
-    return this.require(id).pending.map((item) => ({
-      admissionId: item.admissionId,
-      target: 'next-turn' as const,
-      channelEventIds: item.events.map((e) => e.id),
-    }))
+    return this.require(id)
+      .pending.filter(wakes)
+      .map((item) => ({
+        admissionId: item.admissionId,
+        target: 'next-turn' as const,
+        channelEventIds: item.events.map((e) => e.id),
+      }))
   }
   notifyConsoleOutbound(input: Parameters<AgentSessionDriver['notifyConsoleOutbound']>[0]) {
     const s = this.require(input.dshSessionId)
@@ -517,7 +575,7 @@ export class AcpDriver implements AgentSessionDriver {
       await this.ctx.notify('session/cancel', { sessionId: s.remote })
       await this.whenIdle(id)
     }
-    return { interrupted: !!active, retainedPending: s.pending.length }
+    return { interrupted: !!active, retainedPending: s.pending.filter(wakes).length }
   }
   async cancelSession(id: string) {
     const s = this.sessions.get(id)

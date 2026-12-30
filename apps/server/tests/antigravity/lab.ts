@@ -188,7 +188,12 @@ async function setup(
       displayName: name,
       observedAt: clock.now(),
     }).member.id
-  const receive = async (channelId: ChannelId, message: string | MessagePart[], senderMemberId?: ChannelMemberId) => {
+  const receive = async (
+    channelId: ChannelId,
+    message: string | MessagePart[],
+    senderMemberId?: ChannelMemberId,
+    mentionedBot = false,
+  ) => {
     const receivedAt = Date.now()
     await runtime.acceptChannelInbound({
       connectionId: connection.id,
@@ -198,6 +203,7 @@ async function setup(
       platformTimestamp: receivedAt,
       kind: 'message-created',
       dedupeKey: clock.nextUlid(),
+      ...(mentionedBot ? { facts: { mentionedBot: true } } : {}),
       parts: typeof message === 'string' ? [{ type: 'text', text: message }] : message,
       ...(senderMemberId ? { senderMemberId } : {}),
     })
