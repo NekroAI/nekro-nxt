@@ -210,7 +210,7 @@ export class NekroAssetAttachmentStore extends AttachmentStore {
   readonly assetService: AssetService
   readonly requestImageRoot: string
   /** Image size by content digest. History projection asks for the same pictures on every step. */
-  private readonly dimensionCache = new Map<string, { readonly width?: number; readonly height?: number }>()
+  private readonly dimensionCache = new Map<string, { readonly width: number; readonly height: number }>()
 
   constructor(
     context: Context,
@@ -264,7 +264,7 @@ export class NekroAssetAttachmentStore extends AttachmentStore {
   }
 
   // Plain private members: Cordis hands out a Proxy of this service, which cannot reach `#` fields.
-  private async dimensions(asset: AssetRecord): Promise<{ readonly width?: number; readonly height?: number }> {
+  private async dimensions(asset: AssetRecord, verifiedData?: Uint8Array) {
     const cached = this.dimensionCache.get(asset.contentDigest)
     if (cached) return cached
     if (!Number.isSafeInteger(asset.byteSize) || asset.byteSize <= 0) throw new Error('图片资源大小无效。')
@@ -272,9 +272,10 @@ export class NekroAssetAttachmentStore extends AttachmentStore {
       throw new Error(`图片超过 ${this.imageLimits.maxImageBytes / 1024 / 1024} MB，无法读取。`)
     }
     // sharp given a file path keeps the blob open on Windows after it finishes; a buffer leaves no handle behind.
-    const data = await readFile(this.assetService.blobPath(asset))
+    const data = verifiedData ?? (await readFile(this.assetService.blobPath(asset)))
     if (data.byteLength !== asset.byteSize) throw new Error('图片文件大小与资源记录不一致。')
     const { width, height } = await sharp(data).metadata()
+    if (!width || !height) throw new Error(`Asset image dimensions are unavailable: ${asset.id}`)
     const dimensions = { width, height }
     const oldest = this.dimensionCache.keys().next()
     if (this.dimensionCache.size >= 4096 && !oldest.done) this.dimensionCache.delete(oldest.value)
@@ -296,7 +297,6 @@ export class NekroAssetAttachmentStore extends AttachmentStore {
   ): Promise<ImageAttachmentRef> {
     const mediaType = DshImageMediaTypeSchema.parse(asset.mediaType)
     const metadata = await this.dimensions(asset)
-    if (!metadata.width || !metadata.height) throw new Error(`Asset image dimensions are unavailable: ${asset.id}`)
     return {
       attachmentId: nekroImageAttachmentId(asset.id, effectiveImageDetail(detail)),
       mediaType,
@@ -340,16 +340,26 @@ export class NekroAssetAttachmentStore extends AttachmentStore {
           ? TOOL_IMAGE_HIGH_DETAIL_MAX_SIDE
           : REQUEST_IMAGE_MAX_SIDE
     const effectivePolicy = { ...policy, width: Math.min(policy.width, side), height: Math.min(policy.height, side) }
-    const stored = await this.readImage(ref, signal)
+    let stored = await this.readImage(ref, signal)
+    const asset = this.assets.getAssetById(decoded.assetId)
+    if (!asset) throw new Error(`Attachment Asset is unavailable: ${ref.attachmentId}`)
+    const { width, height } = await this.dimensions(asset, stored.data)
+    if (width !== ref.width || height !== ref.height) {
+      // DSH trusts the saved dimensions for passthrough and resizes by the source's long edge alone.
+      // Fit the real aspect ratio inside both route bounds, without rewriting history.
+      const scale = Math.min(effectivePolicy.width / width, effectivePolicy.height / height)
+      if (scale > 0 && scale < 1) {
+        effectivePolicy.width = Math.max(1, Math.round(width * scale))
+        effectivePolicy.height = Math.max(1, Math.round(height * scale))
+      }
+      // DSH's variant key omits source dimensions. Avoid reusing a previous oversized upload.
+      stored = { ...stored, ref: { ...ref, width, height, attachmentId: AttachmentId(asset.contentDigest) } }
+    }
     const version = await stillRequestImage(
       await readRequestImageFile(this.requestImageRoot, stored, effectivePolicy, signal),
       effectivePolicy,
     )
-    // The DeepSeek upload index only accepts `sha256:` attachment IDs and drops the whole index when one record
-    // does not match, which re-uploads every image on every step. The variant ID is already computed from the
-    // Asset reference, so only the identity handed to the provider adapter switches to the content digest.
-    const asset = this.assets.getAssetById(decoded.assetId)
-    if (!asset) throw new Error(`Attachment Asset is unavailable: ${ref.attachmentId}`)
+    // The DeepSeek upload index requires sha256: attachment IDs. Preserve the variant key for valid references.
     return { ...version, attachment: { ...version.attachment, attachmentId: AttachmentId(asset.contentDigest) } }
   }
 }

@@ -3,7 +3,13 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { AttachmentId, ImageVariantId, type RequestImageAttachment } from '@deepseek-ai/dsh-attachment'
+import {
+  AttachmentId,
+  ImageVariantId,
+  requestImageDimensions,
+  type RequestImageAttachment,
+} from '@deepseek-ai/dsh-attachment'
+import { requestImageVariantId } from '@deepseek-ai/dsh-attachment-local'
 import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
 import {
   DEFAULT_FILE_EXPIRY_SECONDS,
@@ -158,6 +164,49 @@ describe('NekroAssetAttachmentStore', () => {
       expect(messages[0]?.content).toEqual(content)
       for (const value of [undefined, null, 42, {}, '', 'foreign-image'])
         expect(parseNekroImageAttachmentId(value)).toBeUndefined()
+    } finally {
+      database.close()
+    }
+  })
+
+  it('bounds the encoded pixels of tall historical images even when the saved dimensions are stale', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'nxt-image-history-'))
+    roots.push(root)
+    const database = await openMigratedCoreDatabase(':memory:')
+    try {
+      const repository = new SqliteCoreRepository(database)
+      const assetService = new AssetService(repository, path.join(root, 'assets'))
+      const bytes = await sharp({ create: { width: 1077, height: 11982, channels: 3, background: '#4a7' } })
+        .png({ compressionLevel: 1 })
+        .toBuffer()
+      const { asset } = await assetService.prepare({ bytes, declaredMediaType: 'image/png' })
+      const store = new NekroAssetAttachmentStore(new Context(), {
+        assets: repository,
+        assetService,
+        requestImageRoot: path.join(root, 'request-images'),
+      })
+      // Old history can reference an asset directly, without going through refForAsset on this host.
+      const legacy = { attachmentId: AttachmentId(asset.id), mediaType: 'image/png' as const, bytes: bytes.byteLength }
+      for (const [width, height] of [
+        [90, 1000],
+        [11982, 1077],
+        [40, 1000],
+        [1077, 11982],
+      ] as const) {
+        const ref = Object.freeze({ ...legacy, width, height })
+        // pi-ai budgets total pixels. With accurate dimensions the target is still 614 x 6831.
+        const target = { ...requestImageDimensions(width, height, 2048 * 2048), maxBytes: 1024 * 1024 }
+        const first = await store.readImageRequest(ref, target)
+        const encoded = await sharp(first.data).metadata()
+        expect([first.width, first.height]).toEqual([encoded.width, encoded.height])
+        expect(first.width).toBeLessThanOrEqual(Math.min(target.width, 2000))
+        expect(first.height).toBeLessThanOrEqual(Math.min(target.height, 2000))
+        expect(first.attachment).toMatchObject({ attachmentId: asset.contentDigest, width: 1077, height: 11982 })
+        if (width === 1077) expect([first.width, first.height]).toEqual([180, 2000])
+        if (width === 90) expect(first.variantId).not.toBe(requestImageVariantId(ref, target))
+        const repeated = await store.readImageRequest(ref, target)
+        expect(repeated.variantId).toBe(first.variantId)
+      }
     } finally {
       database.close()
     }
