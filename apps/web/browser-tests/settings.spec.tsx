@@ -1592,13 +1592,13 @@ test.describe('settings space', () => {
         'a.example.com, b.example.com',
       )
       await expect(dialog.getByRole('radio', { name: '允许程序读取' })).toBeChecked()
-      await expect(dialog.getByText('智能体运行的程序可以读到原文。')).toBeVisible()
+      await expect(dialog.getByText('获授权的程序能读到原文')).toBeVisible()
       await expect(dialog.getByRole('textbox', { name: '环境变量名', exact: true })).toBeVisible()
       // A value this short cannot be hidden from what the agent reads back.
       await dialog.getByRole('textbox', { name: '值', exact: true }).fill('short')
       await expect(dialog.getByText('少于 8 个字符，无法在智能体的上下文中隐藏。')).toBeVisible()
       await dialog.getByRole('radio', { name: '仅用于网络请求' }).click()
-      await expect(dialog.getByText('智能体运行的程序可以读到原文。')).toHaveCount(0)
+      await expect(dialog.getByText('获授权的程序能读到原文')).toHaveCount(0)
       await expect(dialog.getByRole('textbox', { name: '环境变量名', exact: true })).toHaveCount(0)
       // Who may use it stays collapsed until asked for.
       await expect(dialog.getByRole('radio', { name: '全部智能体' })).toBeHidden()

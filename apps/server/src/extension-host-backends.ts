@@ -81,7 +81,7 @@ export const deniedCredentialMessage = (
     const reason = `凭据「${denial.name}」只用于网络请求，扩展代码读不到它的值。`
     return trial
       ? `${reason}用 secrets.placeholder('${key}') 把它放进 http.fetch 的请求，或在 testConfig 里给 ${key} 换一个允许程序读取的凭据。`
-      : `${reason}请在扩展配置里给 ${key} 换一个允许程序读取的凭据，或请扩展作者改用 secrets.placeholder 占位符。`
+      : `${reason}请在「设置 → 凭据」中打开这条凭据，查看「使用方式」。如果信任这个扩展，可以给 ${key} 绑定「允许程序读取」的凭据，也可以请作者改用 secrets.placeholder。`
   }
   if (host) {
     return `凭据「${denial.name}」只对部分智能体开放，扩展的本机层读不到它。请在「设置 → 凭据」里把它的可用智能体改为全部智能体，或在扩展的本机配置里给 ${key} 换一个对全部智能体开放的凭据。`

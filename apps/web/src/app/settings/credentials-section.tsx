@@ -16,6 +16,7 @@ import {
 } from '../../credentials/credential-form.js'
 import {
   credentialDraftIssues,
+  credentialUsageHint,
   credentialUsageText,
   draftOfCredential,
   errorText,
@@ -552,7 +553,9 @@ function CredentialDetail({
             <PropertyRow
               label="使用方式"
               description={
-                draft.usage === 'program' ? <span className={own.warn}>智能体运行的程序可以读到原文。</span> : undefined
+                <span className={draft.usage === 'program' ? own.warn : undefined}>
+                  {credentialUsageHint[draft.usage]}
+                </span>
               }
             >
               <Segmented

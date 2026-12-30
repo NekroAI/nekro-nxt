@@ -76,7 +76,7 @@ describe('ConfigForm', () => {
       />,
     )
     expect(html).toContain('aria-label="访问令牌"')
-    expect(html).toContain('>天气服务<')
+    expect(html).toContain('>天气服务 · 仅用于网络请求<')
     expect(html).not.toContain('type="password"')
   })
 

@@ -53,6 +53,16 @@ export const commandCredentialsOf = (credentials: readonly CredentialView[], age
     return [{ credential, env }]
   })
 
+export const credentialUsageLabel = {
+  request: '仅用于网络请求',
+  program: '允许程序读取',
+} as const
+
+export const credentialUsageHint = {
+  request: '调用接口时优先选这项。密钥只发给允许的域名，扩展读不到原文。',
+  program: '仅在扩展或命令需要读取密钥时选择。获授权的程序能读到原文，请确认你信任它们。',
+} as const
+
 /** One line telling where the credential goes: its domains, or that programs read it. */
 export const credentialUsageText = (credential: CredentialView): string => {
   if (credential.usage === 'program') {

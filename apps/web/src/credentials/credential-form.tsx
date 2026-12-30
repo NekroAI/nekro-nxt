@@ -23,6 +23,8 @@ import {
 } from '../ui-kit/index.js'
 import {
   credentialDraftIssues,
+  credentialUsageLabel,
+  credentialUsageHint,
   emptyCredentialDraft,
   errorText,
   parseDomains,
@@ -32,8 +34,8 @@ import {
 import styles from './credentials.module.css'
 
 export const USAGE_OPTIONS = [
-  { value: 'request', label: '仅用于网络请求' },
-  { value: 'program', label: '允许程序读取' },
+  { value: 'request', label: credentialUsageLabel.request },
+  { value: 'program', label: credentialUsageLabel.program },
 ] as const
 
 /** A value too short to be hidden from what the agent reads back. */
@@ -135,7 +137,7 @@ export function CredentialUsageFields({
           options={USAGE_OPTIONS}
           onChange={(usage) => onChange({ ...draft, usage })}
         />
-        {draft.usage === 'program' ? <p className={styles.warn}>智能体运行的程序可以读到原文。</p> : null}
+        <p className={draft.usage === 'program' ? styles.warn : styles.note}>{credentialUsageHint[draft.usage]}</p>
       </div>
       <Field label="允许的域名" hint="多个域名用逗号分隔" error={issues.domains}>
         <Input
