@@ -84,6 +84,41 @@ test('a failed turn offers compacting first', async ({ page }) => {
 })
 
 for (const width of [1440, 375]) {
+  test(`copies the current channel id from the inspector even without the Clipboard API (${width}px)`, async ({
+    page,
+  }, testInfo) => {
+    const fixture = await install(page, 1)
+    await page.setViewportSize({ width, height: 900 })
+    await page.emulateMedia({ colorScheme: width === 1440 ? 'dark' : 'light', reducedMotion: 'reduce' })
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: undefined })
+      document.execCommand = (command) => {
+        if (command !== 'copy') return false
+        const focused = document.activeElement
+        if (!(focused instanceof HTMLTextAreaElement)) return false
+        document.documentElement.dataset['copied'] = focused.value.slice(focused.selectionStart, focused.selectionEnd)
+        return true
+      }
+    })
+    await page.goto(`/channels/${targetChannelId}`)
+    const toggle = page.getByRole('button', { name: '频道信息' })
+    const copy = page.getByRole('button', { name: '复制频道 ID' })
+    await expect(toggle).toBeVisible()
+    if (!(await copy.isVisible())) await toggle.click()
+    await expect(copy).toContainText(targetChannelId)
+    expect(await copy.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('channel-id.png'), animations: 'disabled' })
+    await copy.click()
+    await expect(page.locator('html')).toHaveAttribute('data-copied', targetChannelId)
+    await expect(page.getByText('频道 ID 已复制', { exact: true })).toBeVisible()
+    await page.evaluate(() => {
+      document.execCommand = () => false
+    })
+    await copy.press('Enter')
+    await expect(page.getByText('复制失败，请选择频道 ID 后复制。', { exact: true })).toBeVisible()
+    expect(fixture.errors).toEqual([])
+  })
+
   test(`shows session startup failures before the first turn and clears them after recovery (${width}px)`, async ({
     page,
   }) => {
