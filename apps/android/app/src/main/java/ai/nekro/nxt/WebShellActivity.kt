@@ -19,6 +19,7 @@ import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -44,9 +45,13 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.google.zxing.client.android.Intents
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
@@ -96,6 +101,84 @@ class WebShellActivity : ComponentActivity() {
     }
 
     private var pendingChooser: WebChromeClient.FileChooserParams? = null
+
+    // Device login is distinct from pairing this phone. The reply proxy belongs to the requesting main frame.
+    private data class LoginScan(val id: Int, val reply: JavaScriptReplyProxy)
+    private var loginScan: LoginScan? = null
+    private var webCamera: PermissionRequest? = null
+    private var askingWebCamera = false
+
+    private fun atLoginSettings(): Boolean {
+        if (isFinishing || isDestroyed || !::webView.isInitialized) return false
+        val url = webView.url ?: return false
+        return sameOrigin(url) && Uri.parse(url).path == "/settings/access"
+    }
+
+    private fun LoginScan.respond(status: String, code: String? = null) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        val response = JSONObject().put("type", "login-scan").put("id", id).put("status", status)
+        if (code != null) response.put("code", code)
+        reply.postMessage(response.toString())
+    }
+
+    private val scanLogin = registerForActivityResult(ScanContract()) { result ->
+        val scan = loginScan ?: return@registerForActivityResult
+        loginScan = null
+        if (!atLoginSettings()) return@registerForActivityResult
+        val text = result.contents
+        val code = text?.let(::scannedLoginCode)
+        when {
+            code != null -> scan.respond("scanned", code)
+            text != null -> scan.respond("invalid")
+            checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED -> scan.respond("denied")
+            else -> scan.respond("cancelled")
+        }
+    }
+
+    private fun startLoginScan(id: Int, reply: JavaScriptReplyProxy) {
+        val scan = LoginScan(id, reply)
+        if (!atLoginSettings() || id <= 0 || loginScan != null || askingWebCamera || pendingChooser != null) {
+            scan.respond("unavailable")
+            return
+        }
+        loginScan = scan
+        try {
+            scanLogin.launch(
+                ScanOptions()
+                    .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                    .setPrompt("扫描新设备登录页上的二维码")
+                    // The login dialog explains denial and still accepts a typed code.
+                    .addExtra(Intents.Scan.SHOW_MISSING_CAMERA_PERMISSION_DIALOG, false)
+                    .setBeepEnabled(false)
+                    .setOrientationLocked(false),
+            )
+        } catch (_: ActivityNotFoundException) {
+            loginScan = null
+            scan.respond("unavailable")
+        }
+    }
+
+    // Older instances use getUserMedia on their HTTPS login settings page.
+    private fun canCaptureLoginVideo(request: PermissionRequest): Boolean =
+        atLoginSettings() && request.origin.scheme == "https" && sameOrigin(request.origin.toString()) &&
+            request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+
+    private val askWebCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        askingWebCamera = false
+        val request = webCamera ?: return@registerForActivityResult
+        webCamera = null
+        if (granted && canCaptureLoginVideo(request)) {
+            request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+        } else {
+            request.deny()
+        }
+    }
+
+    private fun clearLoginCamera() {
+        loginScan = null
+        webCamera?.deny()
+        webCamera = null
+    }
 
     private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val params = pendingChooser ?: return@registerForActivityResult
@@ -184,6 +267,7 @@ class WebShellActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        clearLoginCamera()
         worker.shutdownNow()
         if (::webView.isInitialized) {
             root.removeView(webView)
@@ -224,8 +308,12 @@ class WebShellActivity : ComponentActivity() {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(webView, false)
         }
-        WebViewCompat.addWebMessageListener(webView, "nekroAndroidShell", setOf(profile.origin)) { _, message, sourceOrigin, isMainFrame, _ ->
-            if (isMainFrame && sourceOrigin.toString().trimEnd('/') == profile.origin) message.data?.let(::onPageMessage)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(webView, "nekroAndroidShell", setOf(profile.origin)) { _, message, sourceOrigin, isMainFrame, reply ->
+                if (isMainFrame && sourceOrigin.toString().trimEnd('/') == profile.origin) {
+                    message.data?.let { onPageMessage(it, reply) }
+                }
+            }
         }
         webView.webViewClient = ShellClient()
         webView.webChromeClient = ShellChrome()
@@ -307,7 +395,7 @@ class WebShellActivity : ComponentActivity() {
         cookies.flush()
     }
 
-    private fun onPageMessage(raw: String) {
+    private fun onPageMessage(raw: String, reply: JavaScriptReplyProxy) {
         val message = try {
             JSONObject(raw)
         } catch (_: JSONException) {
@@ -324,6 +412,7 @@ class WebShellActivity : ComponentActivity() {
             "background-notifications" -> setBackground(message.optBoolean("enabled"))
             "battery-settings" -> openBatterySettings()
             "switch-instance" -> openConnect(null)
+            "scan-login" -> startLoginScan(message.optInt("id"), reply)
         }
     }
 
@@ -375,7 +464,7 @@ class WebShellActivity : ComponentActivity() {
      * (before their own scripts run) and for the page already showing.
      */
     private fun installPageScript() {
-        val state = BackgroundNotifications.state(this).toString()
+        val state = BackgroundNotifications.state(this).put("loginScanner", true).toString()
         val apply = "(()=>{window.nekroAndroidState=$state;dispatchEvent(new Event('nekro-android-state'));" +
             "const v=${JSONObject.quote(insetsCss)}.split(';').filter(Boolean);" +
             "const a=()=>{const r=document.documentElement;if(!r)return false;" +
@@ -414,6 +503,7 @@ class WebShellActivity : ComponentActivity() {
         }
 
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+            clearLoginCamera()
             overlayOpen = false
             updateBack()
         }
@@ -446,6 +536,22 @@ class WebShellActivity : ComponentActivity() {
     }
 
     private inner class ShellChrome : WebChromeClient() {
+        override fun onPermissionRequest(request: PermissionRequest) {
+            if (!canCaptureLoginVideo(request) || askingWebCamera || loginScan != null || pendingChooser != null) {
+                request.deny()
+            } else if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+            } else {
+                webCamera = request
+                askingWebCamera = true
+                askWebCamera.launch(Manifest.permission.CAMERA)
+            }
+        }
+
+        override fun onPermissionRequestCanceled(request: PermissionRequest) {
+            if (webCamera === request) webCamera = null
+        }
+
         override fun onShowFileChooser(
             view: WebView,
             callback: ValueCallback<Array<Uri>>,
