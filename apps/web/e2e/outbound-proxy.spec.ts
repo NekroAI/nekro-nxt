@@ -20,11 +20,12 @@ const listen = async (server: Server) => {
   return 'http://127.0.0.1:' + address.port
 }
 
-test('the Server routes model probes through the configured HTTP proxy and keeps loopback direct', async ({
+test('the Server uses separate HTTP and HTTPS proxies for model probes and keeps loopback direct', async ({
   request,
 }) => {
   test.setTimeout(90_000)
   const proxied: string[] = []
+  const tunnels: string[] = []
   const direct: string[] = []
   const relay = createServer((req, res) => {
     req.resume()
@@ -41,6 +42,12 @@ test('the Server routes model probes through the configured HTTP proxy and keeps
     socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
     relay.emit('connection', socket)
   })
+  // Stop at CONNECT. An HTTPS probe must use the second proxy, without reaching a real provider.
+  const httpsProxy = createServer((_req, res) => res.writeHead(400).end())
+  httpsProxy.on('connect', (req, socket) => {
+    tunnels.push(req.url ?? '')
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+  })
   const local = createServer((req, res) => {
     req.resume()
     direct.push(req.url!)
@@ -55,7 +62,7 @@ test('the Server routes model probes through the configured HTTP proxy and keeps
   const server = spawnJourneyServer(port, root, {
     NODE_USE_ENV_PROXY: '1',
     HTTP_PROXY: proxy,
-    HTTPS_PROXY: proxy,
+    HTTPS_PROXY: await listen(httpsProxy),
     NO_PROXY: 'localhost,127.0.0.1,[::1]',
     http_proxy: undefined,
     https_proxy: undefined,
@@ -77,12 +84,15 @@ test('the Server routes model probes through the configured HTTP proxy and keeps
   try {
     await waitForJourneyServerReady(origin, server)
     await probe('http://models.example.test/anthropic')
+    await probe('https://models.example.test/anthropic')
     await probe(loopback + '/local')
     expect(proxied).toEqual(['/anthropic/v1/messages'])
+    expect(tunnels).toContain('models.example.test:443')
     expect(direct).toEqual(['/local/v1/messages'])
   } finally {
     await stopJourneyServer(server)
     relay.close()
+    httpsProxy.close()
     local.close()
     await rm(root, { recursive: true, force: true })
   }
