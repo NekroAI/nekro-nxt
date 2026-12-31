@@ -58,6 +58,18 @@ data class PairingLink(val origin: String, val code: String, val spkiSha256: Str
 
 data class Session(val cookies: List<String>, val csrfToken: String)
 
+/** Only the login code is returned to the instance. Never open a scanned URL or forward its other fields. */
+internal fun scannedLoginCode(text: String): String? {
+    if (text.length > 2048) return null
+    val trimmed = text.trim()
+    if (trimmed.matches(Regex("[a-zA-Z0-9]{4}[- ]?[a-zA-Z0-9]{4}"))) return InstanceClient.pairingCode(trimmed)
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+    if (uri.scheme !in listOf("https", "http") || uri.host == null || uri.userInfo != null) return null
+    if (uri.path != "/settings/access") return null
+    val entry = uri.rawQuery?.split('&')?.singleOrNull { it.startsWith("approve=") } ?: return null
+    return InstanceClient.pairingCode(java.net.URLDecoder.decode(entry.substringAfter('='), "UTF-8"))
+}
+
 /**
  * The pairing protocol Desktop speaks (apps/desktop/src/remote-pairing.ts, decision A2/A3): read the descriptor,
  * prove the management key against a fresh challenge, get a device credential, open sessions with it.

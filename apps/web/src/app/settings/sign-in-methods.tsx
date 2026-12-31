@@ -5,6 +5,7 @@ import { HostApiContracts, type HostApiResponse } from '@nekro-nxt/contracts'
 import { callHostApi } from '../../host-api-client.js'
 import { pushDeviceName } from '../../web-push.js'
 import { decodeQr } from '../../qr-decode.js'
+import { scanAndroidLogin, useAndroidShellState } from '../../android-shell.js'
 import {
   Banner,
   Button,
@@ -418,34 +419,55 @@ function ConfirmLoginDialog({
   const [code, setCode] = useState<string>()
   const [typed, setTyped] = useState('')
   const [camera, setCamera] = useState(false)
+  const nativeScanner = useAndroidShellState()?.loginScanner === true
+  const stopScan = useRef<() => void>()
+  const [scanning, setScanning] = useState(false)
+  const [scanProblem, setScanProblem] = useState<string>()
+  const readCode = useCallback((found: string) => {
+    setCamera(false)
+    setCode(found)
+  }, [])
+  const startScan = () => {
+    if (!nativeScanner) {
+      setCamera(true)
+      return
+    }
+    setScanning(true)
+    setScanProblem(undefined)
+    stopScan.current = scanAndroidLogin(({ code: found, problem }) => {
+      setScanning(false)
+      setScanProblem(problem)
+      if (found) readCode(found)
+    })
+  }
   useEffect(() => {
     if (!open) return
     setCode(initialCode)
     setTyped('')
     setCamera(false)
+    setScanning(false)
+    setScanProblem(undefined)
+    return () => stopScan.current?.()
   }, [open, initialCode])
   const { request, gone, setRequest } = useLoginRequest(code)
   const waiting = request?.state === 'waiting' && request.kind === 'request'
   const finished = request !== undefined && (request.state === 'approved' || request.state === 'rejected')
   const submit = () => {
+    if (scanning) return
     const next = codeFrom(typed)
     if (next !== undefined) setCode(next)
   }
   const restart = () => {
     setCode(undefined)
     setTyped('')
+    setScanProblem(undefined)
   }
 
   let body: ReactNode
   let actions: ReactNode
   if (code === undefined) {
     body = camera ? (
-      <CameraScan
-        onCode={(found) => {
-          setCamera(false)
-          setCode(found)
-        }}
-      />
+      <CameraScan onCode={readCode} />
     ) : (
       <div className={styles.codeEntry}>
         <Input
@@ -461,6 +483,7 @@ function ConfirmLoginDialog({
           }}
         />
         <p className={styles.faint}>新设备的登录页会显示二维码和登录码。</p>
+        {scanProblem ? <Banner tone="bad">{scanProblem}</Banner> : null}
       </div>
     )
     actions = camera ? (
@@ -469,12 +492,12 @@ function ConfirmLoginDialog({
       </Button>
     ) : (
       <>
-        {cameraAvailable() ? (
-          <Button variant="ghost" onClick={() => setCamera(true)}>
+        {nativeScanner || cameraAvailable() ? (
+          <Button variant="ghost" disabled={scanning} onClick={startScan}>
             用相机扫码
           </Button>
         ) : null}
-        <Button disabled={codeFrom(typed) === undefined} onClick={submit}>
+        <Button disabled={scanning || codeFrom(typed) === undefined} onClick={submit}>
           继续
         </Button>
       </>
@@ -553,12 +576,23 @@ function CameraScan({ onCode }: { readonly onCode: (code: string) => void }) {
       .getUserMedia({ video: { facingMode: 'environment' } })
       .then(async (opened) => {
         stream = opened
-        if (stopped || video.current === null) return
+        if (stopped || video.current === null) {
+          for (const track of opened.getTracks()) track.stop()
+          return
+        }
         video.current.srcObject = opened
         await video.current.play()
-        frame = requestAnimationFrame(tick)
+        if (!stopped) frame = requestAnimationFrame(tick)
       })
-      .catch(() => setProblem('没有拿到相机权限。可以在系统设置里允许，或改为输入登录码。'))
+      .catch((error: unknown) => {
+        if (stopped) return
+        for (const track of stream?.getTracks() ?? []) track.stop()
+        setProblem(
+          error instanceof DOMException && error.name === 'NotAllowedError'
+            ? '请允许使用相机，或改为输入登录码。'
+            : '无法打开相机，请检查相机是否被占用，或改为输入登录码。',
+        )
+      })
     return () => {
       stopped = true
       cancelAnimationFrame(frame)

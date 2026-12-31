@@ -7,6 +7,8 @@ import { useSyncExternalStore } from 'react'
  * shell knows about the phone comes back as `window.nekroAndroidState` and the `nekro-android-state` event.
  */
 export type AndroidShellMessage =
+  /** Open the Android QR reader for a new device login. Only the code comes back to this frame. */
+  | { readonly type: 'scan-login'; readonly id: number }
   /** Whether an overlay is open, so the system back gesture closes it before it leaves the page. */
   | { readonly type: 'overlay'; readonly open: boolean }
   /** The management session ended; the shell opens a new one from its saved device credential and reloads. */
@@ -24,6 +26,7 @@ export type AndroidShellMessage =
 
 /** The phone as the shell sees it. */
 export interface AndroidShellState {
+  readonly loginScanner?: boolean
   /** The background connection that shows notifications while the app is closed. */
   readonly backgroundNotifications: boolean
   /** The system may stop the app in the background while battery optimization applies to it. */
@@ -36,6 +39,7 @@ const STATE_EVENT = 'nekro-android-state'
 
 interface AndroidShellBridge {
   postMessage(message: string): void
+  onmessage?: ((event: MessageEvent<unknown>) => void) | null
 }
 
 declare global {
@@ -54,6 +58,63 @@ export const inClientShell = (): boolean =>
 export const postToAndroidShell = (message: AndroidShellMessage): void => {
   if (typeof window === 'undefined') return
   window.nekroAndroidShell?.postMessage(JSON.stringify(message))
+}
+
+let scanSequence = 0
+
+/** A late Android result must not reach a closed or reopened confirmation dialog. */
+export function scanAndroidLogin(
+  onResult: (result: { readonly code?: string; readonly problem?: string }) => void,
+): () => void {
+  const bridge = window.nekroAndroidShell
+  const id = ++scanSequence
+  const unavailable = '无法打开相机，请输入登录码。'
+  const cancel = () => {
+    if (bridge?.onmessage === receive) bridge.onmessage = null
+  }
+  function receive(event: MessageEvent<unknown>) {
+    if (typeof event.data !== 'string' || bridge?.onmessage !== receive) return
+    let data: unknown
+    try {
+      data = JSON.parse(event.data)
+    } catch {
+      return
+    }
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      !('type' in data) ||
+      data.type !== 'login-scan' ||
+      !('id' in data) ||
+      data.id !== id ||
+      !('status' in data)
+    )
+      return
+    cancel()
+    if (data.status === 'scanned' && 'code' in data && typeof data.code === 'string') {
+      onResult({ code: data.code })
+    } else if (data.status === 'cancelled') {
+      onResult({})
+    } else {
+      onResult({
+        problem:
+          data.status === 'denied'
+            ? '请在系统设置中允许 NekroNXT 使用相机，或输入登录码。'
+            : data.status === 'invalid'
+              ? '请扫描新设备登录页上的二维码。'
+              : unavailable,
+      })
+    }
+  }
+  try {
+    if (!bridge) throw new Error(unavailable)
+    bridge.onmessage = receive
+    postToAndroidShell({ type: 'scan-login', id })
+  } catch {
+    cancel()
+    onResult({ problem: unavailable })
+  }
+  return cancel
 }
 
 const subscribeState = (listener: () => void): (() => void) => {

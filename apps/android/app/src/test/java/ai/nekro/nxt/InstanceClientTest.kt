@@ -6,6 +6,23 @@ import org.junit.Test
 
 class InstanceClientTest {
     @Test
+    fun loginScannerReturnsOnlyTheCodeForConfirmation() {
+        assertEquals("WXYZ-2345", scannedLoginCode("https://nxt.example.test/settings/access?approve=WXYZ-2345"))
+        assertEquals("ABCD-EFGH", scannedLoginCode("http://nxt.lan:4960/settings/access?approve=ABCD%2DEFGH"))
+        assertEquals("ABCD-EFGH", scannedLoginCode("abcd efgh"))
+        assertEquals(null, scannedLoginCode("nekronxt://pair?code=ABCD-EFGH"))
+        assertEquals(null, scannedLoginCode("https://nxt.example.test/login?code=ABCD-EFGH"))
+        assertEquals(null, scannedLoginCode("https://nxt.example.test/settings/access?approve=ABCD-EFGH&approve=WXYZ-2345"))
+        assertEquals(null, scannedLoginCode("https://nxt.example.test/settings/access?approve=bad"))
+        assertEquals(null, scannedLoginCode("https://nxt.example.test/settings/access?approve=ABCD%XXEFGH"))
+        assertEquals(null, scannedLoginCode("https://name@nxt.example.test/settings/access?approve=ABCD-EFGH"))
+        assertEquals(null, scannedLoginCode("file:///settings/access?approve=ABCD-EFGH"))
+        assertEquals(null, scannedLoginCode("https://abc"))
+        assertEquals(null, scannedLoginCode("A".repeat(2049)))
+        assertEquals(null, scannedLoginCode("not a login QR code"))
+    }
+
+    @Test
     fun proofMatchesDesktop() {
         // Node: createHmac('sha256', key).update(lines.join('\n')).digest('base64url'), as apps/desktop computes it.
         val proof = InstanceClient.pairProof(
