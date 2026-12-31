@@ -58,6 +58,96 @@ const providerView = async (runtime: NekroRuntime, provider: string) => {
 }
 
 describe('LLM model catalog management', () => {
+  it('uses one Messages request for the default DeepSeek route, normalizes official roots and clears overrides', async () => {
+    const requests: string[] = []
+    const official = 'https://api.deepseek.com/anthropic'
+    const relay = 'https://relay.example.test/edge'
+    const provider = 'deepseek-official'
+    const model = 'deepseek-flash'
+    const apiKey = 'synthetic-messages-test-key'
+    const probe = { provider, model, settingsNs: 'llm-deepseek' }
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      requests.push(url)
+      expect(init.method).toBe('POST')
+      expect(new Headers(init.headers).get('x-api-key')).toBe(apiKey)
+      if (typeof init.body !== 'string') throw new Error('Expected a JSON request body')
+      expect(JSON.parse(init.body)).toMatchObject({ model, stream: true })
+      if (url !== official + '/v1/messages') {
+        return Promise.resolve(Response.json({ error: { message: 'Not Found' } }, { status: 404 }))
+      }
+      const stream = [
+        {
+          type: 'message_start',
+          message: {
+            id: 'msg_fixture',
+            type: 'message',
+            role: 'assistant',
+            model,
+            content: [],
+            usage: { input_tokens: 8, output_tokens: 1 },
+          },
+        },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'OK' } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
+        { type: 'message_stop' },
+      ]
+        .map((part) => `event: ${part.type}\ndata: ${JSON.stringify(part)}\n\n`)
+        .join('')
+      return Promise.resolve(new Response(stream, { headers: { 'content-type': 'text/event-stream' } }))
+    })
+    const { runtime } = await createRuntime()
+    try {
+      const initial = await providerView(runtime, provider)
+      await runtime.host.saveLlmProvider({
+        provider,
+        expectedRevision: initial.settingsRevision,
+        apiKey,
+        baseURL: relay,
+      })
+      const custom = await providerView(runtime, provider)
+      expect(custom.baseURL).toBe(relay)
+      await expect(runtime.host.testLlmProvider(probe)).rejects.toThrow('找不到消息接口或模型')
+      expect(requests.splice(0)).toEqual([relay + '/v1/messages'])
+      for (const baseURL of [
+        null,
+        'https://api.deepseek.com',
+        'https://api.deepseek.com/v1/',
+        'https://api.deepseek.com/chat/completions',
+        'https://api.deepseek.com/v1/chat/completions',
+        'https://api.deepseek.com/v1/messages',
+        official,
+        official + '/',
+        official + '/v1/messages',
+      ]) {
+        await expect(runtime.host.testLlmProvider({ ...probe, baseURL })).resolves.toEqual({ provider, model })
+        expect(requests.splice(0)).toEqual([official + '/v1/messages'])
+      }
+      expect((await providerView(runtime, provider)).baseURL).toBe(relay)
+      await expect(
+        runtime.host.testLlmProvider({ ...probe, baseURL: 'https://relay.example.test/v1' }),
+      ).rejects.toThrow('中转服务需要支持 Anthropic Messages')
+      expect(requests.splice(0)).toEqual(['https://relay.example.test/v1/messages'])
+      await runtime.host.saveLlmProvider({
+        provider,
+        expectedRevision: custom.settingsRevision,
+        baseURL: 'https://api.deepseek.com/v1',
+      })
+      const normalized = await providerView(runtime, provider)
+      expect(normalized.baseURL).toBe(official)
+      await runtime.host.saveLlmProvider({ provider, expectedRevision: normalized.settingsRevision, baseURL: null })
+      const restored = await providerView(runtime, provider)
+      expect(restored.baseURL).toBe(initial.baseURL)
+      expect(restored.credential?.configured).toBe(true)
+      await expect(runtime.host.testLlmProvider({ provider, model })).resolves.toEqual({ provider, model })
+      expect(requests).toEqual([official + '/v1/messages'])
+      expect((await providerView(runtime, provider)).lastTest?.ok).toBe(true)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
   it('queries the account catalog when discovery echoes the saved protocol and address', async () => {
     const network = vi.fn(() =>
       Promise.resolve(
@@ -387,6 +477,17 @@ describe('LLM model catalog management', () => {
         models: [{ id: 'synthetic-chat' }],
       })
       const custom = await providerView(runtime, 'synthetic-gateway')
+      await expect(
+        runtime.host.testLlmProvider({ provider: 'synthetic-gateway', model: 'synthetic-chat', baseURL: null }),
+      ).rejects.toThrow('请填写自定义供应商的 API 地址')
+      await expect(
+        runtime.host.saveLlmProvider({
+          provider: 'synthetic-gateway',
+          expectedRevision: custom.settingsRevision,
+          baseURL: null,
+        }),
+      ).rejects.toThrow('请填写自定义供应商的 API 地址')
+      expect((await providerView(runtime, 'synthetic-gateway')).baseURL).toBe('https://gateway.example.test/v1')
       await expect(runtime.host.restoreLlmProviderModels('synthetic-gateway', custom.settingsRevision)).rejects.toThrow(
         '没有可恢复的默认模型列表',
       )

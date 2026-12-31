@@ -5616,7 +5616,8 @@ export const HostApiContracts = {
           .min(1)
           .max(64 * 1024)
           .optional(),
-        baseURL: z.url().optional(),
+        // null tests the built-in default. An omitted address keeps the saved route.
+        baseURL: z.url().nullish(),
         api: NonEmptyStringSchema.optional(),
         models: z.array(LlmDiscoveredModelSchema).optional(),
       })
@@ -5687,7 +5688,8 @@ export const HostApiContracts = {
           .max(64 * 1024)
           .optional(),
         displayName: z.string().trim().min(1).max(120).optional(),
-        baseURL: z.url().optional(),
+        // null clears an address override without changing the credential.
+        baseURL: z.url().nullish(),
         api: NonEmptyStringSchema.optional(),
         models: z.array(LlmDiscoveredModelSchema).optional(),
       })

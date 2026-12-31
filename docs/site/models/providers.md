@@ -14,6 +14,8 @@ flow: quickstart
 
 在「设置 → 运行引擎 → DSH」点 DeepSeek，把密钥填进「API 密钥」，点「保存供应商」。
 
+使用 DeepSeek 官方服务时，「高级设置 → API 地址」留空即可。如果之前填过其他地址，清空后点「测试连接」就能试用默认地址。点「保存供应商」后，智能体也会使用默认地址，已保存的密钥会保留。内置 DeepSeek 使用 Anthropic Messages 接口，中转服务也要支持这个接口。
+
 ![DeepSeek 供应商页：凭据和模型列表](shot:quickstart-model-key)
 
 ## 添加供应商

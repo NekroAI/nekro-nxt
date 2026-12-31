@@ -58,6 +58,10 @@
   transform: rotate(90deg);
 }
 
+.connectionError {
+  overflow-wrap: anywhere;
+}
+
 .dangerRow {
   display: flex;
   flex-wrap: wrap;
