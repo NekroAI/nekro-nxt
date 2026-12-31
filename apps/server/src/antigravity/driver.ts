@@ -1,5 +1,5 @@
 import { AdapterOutboundPlanError } from '@nekro-nxt/adapter-sdk'
-import { UNSUPPORTED_PART } from '@nekro-nxt/channel-runtime'
+import { isConsoleInput, UNSUPPORTED_PART } from '@nekro-nxt/channel-runtime'
 import { channelMessageDeliveryIssue } from '../channel-message-result.js'
 import { AcpToolError } from './tool-results.js'
 import { AcpChildren } from './children.js'
@@ -34,11 +34,13 @@ function planFailure(error: unknown) {
 }
 
 type Admission = Parameters<AgentSessionDriver['admit']>[0]
-// A smart wake and a scheduled job may start work without imposing a reply obligation.
+// Smart wakes, scheduled jobs and private console inputs can start work without requiring a reply.
 const wakes = (input: Admission) =>
   input.replyRequired ||
   input.wakeNote !== undefined ||
-  input.events.some((event) => event.kind === 'control' && event.facts?.['extensionJob'] !== undefined)
+  input.events.some(
+    (event) => event.kind === 'control' && (isConsoleInput(event) || event.facts?.['extensionJob'] !== undefined),
+  )
 
 const trigger = (input: Admission) => input.events.find((event) => event.id === input.triggerEventId)
 

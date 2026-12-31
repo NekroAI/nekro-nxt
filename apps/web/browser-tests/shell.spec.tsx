@@ -1007,8 +1007,7 @@ test.describe('shell, channels and live', () => {
       const log = page.getByRole('log', { name: '消息记录' })
       await input.fill('示例消息'.repeat(40))
       await input.focus()
-      // The row is add, field, send: who sends it is not a mark a finger could never read.
-      await expect(composer.getByRole('img', { name: /发出$/u })).toHaveCount(0)
+      await expect(composer.getByRole('button', { name: '发送方式，当前为普通发送' })).toBeVisible()
       // A phone with a home indicator: the keyboard covers it, so no room is kept for it.
       await page.evaluate(() => document.documentElement.style.setProperty('--safe-bottom', '34px'))
       const before = await log.boundingBox()

@@ -1,4 +1,5 @@
 import { ANTIGRAVITY_ENGINE } from '@nekro-nxt/contracts'
+import { randomId } from './random-id.js'
 import { EMPTY_CHANNEL_MESSAGES, groupChannelMessages, mergeChannelMessages } from './channel-messages.js'
 import type { ProductActions } from './product-actions.js'
 import { callHostApi, HostRequestError, StaleHostReadError, workspaceApi } from './host-api-client.js'
@@ -360,21 +361,23 @@ const projectConversationMessage = (
     role: message.role === 'agent' ? 'agent' : message.role === 'system' ? 'system' : 'member',
     ...(message.activityKey === undefined ? {} : { activityKey: message.activityKey }),
     author:
-      message.role === 'agent'
-        ? (sourceAgent?.name ?? '智能体')
-        : message.scheduledTask !== undefined
-          ? '定时任务'
-          : message.responseWait !== undefined
-            ? '等待结束'
-            : message.extensionNotice !== undefined
-              ? '扩展'
-              : message.role === 'system'
-                ? '频道事件'
-                : message.sender !== undefined
-                  ? nonEmptyLabel(message.sender.displayName, '群成员')
-                  : sourceChannel?.kind === 'internal'
-                    ? '你'
-                    : '群成员',
+      message.audience === 'agent-only'
+        ? '管理员'
+        : message.role === 'agent'
+          ? (sourceAgent?.name ?? '智能体')
+          : message.scheduledTask !== undefined
+            ? '定时任务'
+            : message.responseWait !== undefined
+              ? '等待结束'
+              : message.extensionNotice !== undefined
+                ? '扩展'
+                : message.role === 'system'
+                  ? '频道事件'
+                  : message.sender !== undefined
+                    ? nonEmptyLabel(message.sender.displayName, '群成员')
+                    : sourceChannel?.kind === 'internal'
+                      ? '你'
+                      : '群成员',
     body: renderConversationBody(message.parts),
     parts,
     mentionedConnectionAccount: message.mentionedConnectionAccount === true,
@@ -384,6 +387,7 @@ const projectConversationMessage = (
     ...(delivery === undefined ? {} : { delivery }),
     ...(message.deliveryResolution === undefined ? {} : { deliveryResolution: message.deliveryResolution.action }),
     ...(message.origin === undefined ? {} : { origin: message.origin }),
+    ...(message.audience === undefined ? {} : { audience: message.audience }),
     ...(message.command === undefined ? {} : { command: message.command }),
     ...(message.sender?.localAgentId === undefined ? {} : { localAgentId: message.sender.localAgentId }),
     ...(message.scheduledTask === undefined ? {} : { scheduledTask: { ...message.scheduledTask } }),
@@ -1199,12 +1203,13 @@ export class HttpProductHost implements ProductHostPort {
       this.#mutate(HostApiContracts.deactivateExtension, { agentId, extensionId }, undefined),
     'extensions.clientDiagnostic': async ({ extensionId, revisionId, ...body }) =>
       this.#call(HostApiContracts.extensionClientDiagnostic, { extensionId, revisionId }, body),
-    'channels.sendMessage': async ({ channelId, body, parts }) =>
+    'channels.sendMessage': async ({ channelId, body, parts, audience }) =>
       this.#mutate(
         HostApiContracts.sendChannelMessage,
         { channelId },
         {
           parts: parts ?? [{ type: 'text', text: body ?? '' }],
+          ...(audience === undefined ? {} : { audience, clientEventId: randomId() }),
         },
       ),
     'channels.listMessages': async ({ channelId, mode = 'initial', limit, beforeOccurredAt, beforeSourceId }) =>

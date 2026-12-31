@@ -811,6 +811,10 @@ const SnapshotMessagePartSchema = z.discriminatedUnion('type', [
     .strict(),
 ])
 
+/** Omission keeps the normal delivery to both the external channel and its agent. */
+export const ConsoleAudienceSchema = z.enum(['agent-only', 'channel-only'])
+export type ConsoleAudience = z.output<typeof ConsoleAudienceSchema>
+
 export const HostSnapshotMessageSchema = z
   .object({
     id: z.union([ChannelEventIdSchema, OutboundIntentIdSchema]),
@@ -840,6 +844,7 @@ export const HostSnapshotMessageSchema = z
       .strict()
       .optional(),
     origin: z.enum(['admin-console', 'command', 'extension-notice']).optional(),
+    audience: ConsoleAudienceSchema.optional(),
     command: CommandExecutionRecordSchema.optional(),
     /** A host notice about extension work: a request an administrator must confirm, or what an action did. */
     extensionNotice: z.object({ requestNumber: z.number().int().positive().optional() }).strict().optional(),
@@ -2572,6 +2577,7 @@ const SendChannelMessageRequestSchema = z
       ),
     clientEventId: NonEmptyStringSchema.optional(),
     senderMemberId: ChannelMemberIdSchema.optional(),
+    audience: ConsoleAudienceSchema.optional(),
   })
   .strict()
   .refine(
@@ -4084,12 +4090,13 @@ export const HostApiContracts = {
     method: 'POST',
     path: '/api/channels/:channelId/assets',
     params: channelParam,
-    request: BinaryUploadRequestSchema,
+    request: BinaryUploadRequestSchema.extend({ audience: ConsoleAudienceSchema.optional() }),
     encodeRequest: (input) => ({
       body: input.bytes,
       headers: {
         'content-type': 'application/octet-stream',
         'x-file-name': encodeURIComponent(input.fileName ?? '附件'),
+        ...(input.audience === undefined ? {} : { 'x-console-audience': input.audience }),
       },
     }),
     response: z

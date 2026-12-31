@@ -1,4 +1,17 @@
-import { ArrowRight, FilePlus2, Paperclip, Plug, Plus, RotateCcw, Send, X } from 'lucide-react'
+import {
+  ArrowRight,
+  Check,
+  EyeOff,
+  FilePlus2,
+  LockKeyhole,
+  Paperclip,
+  Plug,
+  Plus,
+  RotateCcw,
+  Send,
+  X,
+} from 'lucide-react'
+import type { ConsoleAudience } from '@nekro-nxt/contracts'
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { commandApi, type CommandCatalog } from '../../command-api.js'
 import { EMPTY_CHANNEL_DRAFT, isReadyAttachment, type ChannelAttachment } from '../../channel-drafts.js'
@@ -10,7 +23,7 @@ import {
   type ChannelSummary,
   type ConnectionSummary,
 } from '../../product-runtime.js'
-import { FileChooser, InfoTip, Pressable, Textarea, Tooltip, toast, usePhone } from '../../ui-kit/index.js'
+import { FileChooser, InfoTip, Menu, Pressable, Textarea, toast, usePhone } from '../../ui-kit/index.js'
 import { connectionStatus } from '../model/connection-status.js'
 import { useProductApi } from '../model/store.js'
 import { randomId } from '../../random-id.js'
@@ -116,6 +129,63 @@ function Attachment({
   )
 }
 
+const AGENT_ONLY: ConsoleAudience = 'agent-only'
+const CHANNEL_ONLY: ConsoleAudience = 'channel-only'
+
+function SendMode({
+  channel,
+  account,
+  audience,
+  sending,
+}: {
+  readonly channel: ChannelSummary
+  readonly account: string
+  readonly audience: ConsoleAudience | undefined
+  readonly sending: boolean
+}) {
+  const ui = useProductRuntime().uiStore
+  const recipients = channel.kind === 'group' ? '群成员' : '对方'
+  const modes = [
+    { value: undefined, Icon: Plug, label: '普通发送', detail: `${recipients}和智能体可见` },
+    { value: AGENT_ONLY, Icon: LockKeyhole, label: '内部消息', detail: '仅智能体可见，可按需在频道回复' },
+    { value: CHANNEL_ONLY, Icon: EyeOff, label: '隔离发送', detail: `${recipients}可见，智能体不可见` },
+  ] as const
+  const current = modes.find(({ value }) => value === audience) ?? modes[0]
+  return (
+    <Menu
+      label="发送方式"
+      align="start"
+      trigger={
+        <Pressable
+          type="button"
+          className={styles.sender}
+          data-audience={audience}
+          disabled={sending}
+          aria-label={`发送方式，当前为${current.label}`}
+          title={audience === AGENT_ONLY ? current.detail : `以「${account}」发出，${current.detail}`}
+        >
+          <current.Icon aria-hidden="true" />
+        </Pressable>
+      }
+      items={modes.map(({ value, Icon, label, detail }) => ({
+        key: value ?? 'normal',
+        icon: <Icon aria-hidden="true" />,
+        label: (
+          <span className={styles.sendModeOption}>
+            <span>
+              <b>{label}</b>
+              {value === undefined ? <span title={account}>{account}</span> : null}
+              {audience === value ? <Check aria-label="已选" /> : null}
+            </span>
+            <small>{detail}</small>
+          </span>
+        ),
+        onSelect: () => ui.getState().setChannelAudience(channel.id, value),
+      }))}
+    />
+  )
+}
+
 export function Composer({
   channel,
   agent,
@@ -143,6 +213,9 @@ export function Composer({
   const phone = usePhone()
   const dragDepth = useRef(0)
   const external = channel.kind !== 'internal'
+  const audience = state.audience
+  const internalInput = audience === AGENT_ONLY
+  const binding = channel.bindings[0]
   const commandRequest = useRef<{ channelId: string; revision: number; id: string } | undefined>(undefined)
   const commandList = useRef<HTMLDivElement>(null)
   const [commands, setCommands] = useState<CommandCatalog['commands']>([])
@@ -151,7 +224,8 @@ export function Composer({
   const [commandFocus, setCommandFocus] = useState(0)
   const [commandChannel, setCommandChannel] = useState<CommandCatalog['channel']>()
   const trimmed = draft.trimStart()
-  const commandMode = trimmed.startsWith('/') && !trimmed.startsWith('//') && attachments.length === 0
+  const commandMode =
+    audience === undefined && trimmed.startsWith('/') && !trimmed.startsWith('//') && attachments.length === 0
   const commandQuery = trimmed.slice(1)
   const completing = commandMode && !/\s/u.test(commandQuery)
   const suggestions = commands.filter(
@@ -199,33 +273,40 @@ export function Composer({
     ? undefined
     : !agent
       ? { full: '还没有智能体响应这个频道', short: '还没有智能体响应' }
-      : connection && connectionStatus(connection).health === 'attention'
-        ? {
-            full: `${connectionDisplayName(connection)}：${connectionStatus(connection).reason ?? '需要处理'}`,
-            short: connectionStatus(connection).reason ?? '账号需要处理',
-          }
-        : external && connection && !connection.proactiveSend
-          ? { full: `${connectionDisplayName(connection)} 不支持主动发送`, short: '不支持主动发送' }
-          : undefined
+      : internalInput
+        ? binding?.paused
+          ? { full: '这个频道已暂停响应', short: '已暂停响应' }
+          : binding?.triggerPolicy === 'observe-only'
+            ? { full: '智能体只观察这个频道，无法处理内部消息', short: '智能体只观察这个频道' }
+            : undefined
+        : connection && connectionStatus(connection).health === 'attention'
+          ? {
+              full: `${connectionDisplayName(connection)}：${connectionStatus(connection).reason ?? '需要处理'}`,
+              short: connectionStatus(connection).reason ?? '账号需要处理',
+            }
+          : external && connection && !connection.proactiveSend
+            ? { full: `${connectionDisplayName(connection)} 不支持主动发送`, short: '不支持主动发送' }
+            : undefined
   const blocked = refusal?.full ?? ''
+  const blockedHint = audience === undefined ? `${blocked}，仍可输入 /help 或 /status` : blocked
   useLayoutEffect(() => {
     const element = input.current
     if (!element) return
     element.style.height = 'auto'
     element.style.height = `${Math.min(element.scrollHeight, 180)}px`
-  }, [draft])
+  }, [draft, audience])
   const send = async () => {
     if (blocked) return
     const token = ui.getState().beginChannelSend(channel.id)
     if (!token) return
     let success = false
     try {
-      if (commandMode) {
+      if (commandMode && token.audience === undefined) {
         if (commandRequest.current?.channelId !== channel.id || commandRequest.current.revision !== token.revision)
           commandRequest.current = { channelId: channel.id, revision: token.revision, id: randomId() }
         await commandApi.execute(channel.id, token.text, commandRequest.current.id)
         commandRequest.current = undefined
-      } else await api.getState().sendMessage(channel.id, token.text, token.attachments)
+      } else await api.getState().sendMessage(channel.id, token.text, token.attachments, token.audience)
       success = true
     } catch (error) {
       toast(`${error instanceof Error ? error.message : String(error)}，草稿已保留`, { tone: 'bad' })
@@ -318,6 +399,7 @@ export function Composer({
       ref={form}
       className={[styles.composer, dragging ? styles.composerDragging : ''].join(' ')}
       aria-label="消息输入"
+      data-external={external || undefined}
       onSubmit={(event) => {
         event.preventDefault()
         void send()
@@ -336,8 +418,15 @@ export function Composer({
           </span>
         </>
       ) : null}
-      {blocked ? <span className={styles.blocked}>{blocked}；仍可输入 /help 或 /status</span> : null}
-      {commandError ? <span role="alert">{commandError}</span> : null}
+      {audience ? (
+        <span role="status" className={styles.sendModeHint} data-audience={audience}>
+          {internalInput
+            ? '内部消息 · 仅智能体可见'
+            : `隔离发送 · ${channel.kind === 'group' ? '群成员' : '对方'}可见，智能体不可见`}
+        </span>
+      ) : null}
+      {blocked ? <span className={styles.blocked}>{blockedHint}</span> : null}
+      {commandMode && commandError ? <span role="alert">{commandError}</span> : null}
       {completing && suggestions.length ? (
         <div
           ref={commandList}
@@ -378,23 +467,16 @@ export function Composer({
         </span>
       ) : null}
       <div className={styles.composerRow}>
-        {commandMode ? (
-          <span className={styles.as}>执行当前频道命令</span>
-        ) : external && connection && !phone ? (
-          // A phone leaves the mark out: a touch has no hover to read it by, and the top bar names the channel.
-          // Only the mark stays in the row: the account name is often long and the placeholder already names
-          // the channel; who sends it is a hover or a tap away.
-          <Tooltip content={`以「${connectionDisplayName(connection)}」发出，群成员可见`}>
-            <span
-              className={styles.sender}
-              tabIndex={0}
-              role="img"
-              aria-label={`以「${connectionDisplayName(connection)}」发出`}
-            >
-              <Plug aria-hidden="true" />
-            </span>
-          </Tooltip>
+        {external ? (
+          <SendMode
+            key={channel.id}
+            channel={channel}
+            account={connection ? connectionDisplayName(connection) : channel.connectionName}
+            audience={audience}
+            sending={sending}
+          />
         ) : null}
+        {commandMode ? <span className={styles.as}>执行当前频道命令</span> : null}
         <Textarea
           bare
           ref={input}
@@ -418,12 +500,16 @@ export function Composer({
           placeholder={
             dragging
               ? '松开以添加附件'
-              : phone
-                ? // The top bar already names the channel and who answers; the field says only what it is for.
-                  '发消息'
-                : external
-                  ? `发到 ${channel.name}，或输入 / 执行命令`
-                  : `给 ${agent?.name ?? '智能体'} 发消息，或输入 / 执行命令`
+              : internalInput
+                ? '仅发给智能体'
+                : audience === CHANNEL_ONLY
+                  ? '仅发到频道'
+                  : phone
+                    ? // The top bar already names the channel and who answers; the field says only what it is for.
+                      '发消息'
+                    : external
+                      ? `发到 ${channel.name}，或输入 / 执行命令`
+                      : `给 ${agent?.name ?? '智能体'} 发消息，或输入 / 执行命令`
           }
           // Enter sends (Shift+Enter starts a new line); the on-screen keyboard labels its key to match.
           enterKeyHint="send"
@@ -454,7 +540,7 @@ export function Composer({
           <span className={styles.blockedShort}>
             <span>{refusal.short}</span>
             <InfoTip label="不能发送的原因" side="top">
-              {refusal.full}；仍可输入 /help 或 /status
+              {blockedHint}
             </InfoTip>
           </span>
         ) : null}

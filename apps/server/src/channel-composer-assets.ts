@@ -62,7 +62,7 @@ export async function uploadComposerAsset(runtime: NekroRuntime, channelId: Chan
       throw new Error('图片无法读取，请重新选择文件。')
     }
   }
-  if (channel.kind !== 'internal') {
+  if (channel.kind !== 'internal' && req.headers['x-console-audience'] !== 'agent-only') {
     const outbound = runtime.connectionCapabilities(channel.connectionId)?.outbound
     if (outbound?.[partType === 'image' ? 'images' : 'files'] !== true)
       throw new Error(`当前频道连接不支持${partType === 'image' ? '图片' : '文件'}发送。`)
@@ -81,6 +81,7 @@ export const validateComposerAssets = (
   runtime: NekroRuntime,
   channelId: ChannelId,
   parts: HostApiRequest<'sendChannelMessage'>['parts'],
+  consoleMessage?: Pick<HostApiRequest<'sendChannelMessage'>, 'audience'>,
 ): void => {
   expireComposerAssets(runtime, channelId)
   const channel = runtime.repository.getChannel(channelId)
@@ -89,7 +90,10 @@ export const validateComposerAssets = (
   for (const part of parts) {
     if (part.type !== 'image' && part.type !== 'file') continue
     const assetId = AssetIdSchema.safeParse(part.assetId)
-    if (!assetId.success || !runtime.repository.canAccessAsset(assetId.data, channelId))
+    if (
+      !assetId.success ||
+      !runtime.repository.canAccessAsset(assetId.data, channelId, consoleMessage ? 'console' : undefined)
+    )
       throw new Error('附件已过期或不属于当前频道，请重新添加。')
     const asset = runtime.repository.getAssetById(assetId.data)
     if (!asset) throw new Error('附件不存在，请重新添加。')
@@ -98,6 +102,7 @@ export const validateComposerAssets = (
     if (total > CHANNEL_COMPOSER_MAX_BYTES) throw new Error('附件总大小不能超过 64 MiB。')
     if (
       channel.kind !== 'internal' &&
+      consoleMessage?.audience !== 'agent-only' &&
       runtime.connectionCapabilities(channel.connectionId)?.outbound[part.type === 'image' ? 'images' : 'files'] !==
         true
     )

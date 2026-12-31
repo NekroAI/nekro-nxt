@@ -4,6 +4,7 @@ import type {
   AddonAvailability,
   AddonStatus,
   ChannelRuntimePhase,
+  ConsoleAudience,
   HostApiParams,
   HostApiRequest,
   HostApiResponse,
@@ -274,6 +275,7 @@ export interface ConversationMessage {
   /** Administrator resolution of an unsettled delivery (retry or confirmed as delivered). */
   readonly deliveryResolution?: 'retry' | 'confirm-delivered'
   readonly origin?: 'admin-console' | 'command' | 'extension-notice'
+  readonly audience?: ConsoleAudience
   readonly command?: NonNullable<HostApiResponse<'snapshot'>['messages'][number]['command']>
   /** A host notice about extension work: a request to confirm, or what an action did. */
   readonly extensionNotice?: { readonly requestNumber?: number | undefined }
@@ -773,6 +775,7 @@ export interface ProductState {
     channelId: string,
     body: string,
     attachments?: readonly { assetId: string; name: string; partType: 'image' | 'file' }[],
+    audience?: ConsoleAudience,
   ): Promise<void>
   loadChannelMessages(channelId: string, mode?: 'initial' | 'older' | 'latest'): Promise<void>
   loadChannelRuntime(channelId: string): Promise<void>

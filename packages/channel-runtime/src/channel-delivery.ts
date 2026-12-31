@@ -119,6 +119,7 @@ export class ChannelDelivery {
   sendHostNotice(input: {
     readonly channelId: ChannelId
     readonly noticeKey: string
+    readonly sourceTurnId?: string
     readonly parts: readonly MessagePart[]
     readonly signal?: AbortSignal
   }): Promise<SendMessageResult> {

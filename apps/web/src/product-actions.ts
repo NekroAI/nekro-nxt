@@ -77,6 +77,7 @@ export interface ProductActions {
     input: HostApiParams<'sendChannelMessage'> & {
       body?: string
       parts?: HostApiRequest<'sendChannelMessage'>['parts']
+      audience?: HostApiRequest<'sendChannelMessage'>['audience']
     },
   ) => Promise<HostApiResponse<'sendChannelMessage'>>
   'channels.listMessages': (

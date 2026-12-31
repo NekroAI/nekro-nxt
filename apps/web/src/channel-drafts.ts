@@ -1,3 +1,5 @@
+import type { ConsoleAudience } from '@nekro-nxt/contracts'
+
 export interface ChannelAttachment {
   /** Each selection is distinct, even when content-addressed assets are identical. */
   readonly id: string
@@ -14,6 +16,7 @@ export interface ChannelAttachment {
 export type ReadyChannelAttachment = ChannelAttachment & { readonly assetId: string }
 export interface ChannelDraft {
   readonly text: string
+  readonly audience?: ConsoleAudience | undefined
   readonly revision: number
   readonly pending?: number
   readonly attachments?: readonly ChannelAttachment[]
@@ -24,10 +27,17 @@ export const isReadyAttachment = (item: ChannelAttachment): item is ReadyChannel
 export interface ChannelDraftState {
   readonly channelDrafts: Readonly<Record<string, ChannelDraft>>
   setChannelDraft(id: string, text: string): void
+  setChannelAudience(id: string, audience: ConsoleAudience | undefined): void
   setChannelAttachments(id: string, attachments: readonly ChannelAttachment[]): void
-  beginChannelSend(
-    id: string,
-  ): { text: string; attachments: readonly ReadyChannelAttachment[]; revision: number; request: number } | undefined
+  beginChannelSend(id: string):
+    | {
+        text: string
+        audience: ConsoleAudience | undefined
+        attachments: readonly ReadyChannelAttachment[]
+        revision: number
+        request: number
+      }
+    | undefined
   finishChannelSend(id: string, revision: number, request: number, success: boolean): void
   retainChannelDrafts(ids: ReadonlySet<string>): void
 }
@@ -45,6 +55,12 @@ export function createChannelDraftState(
         if (old.text === text) return state
         return { channelDrafts: { ...state.channelDrafts, [id]: { ...old, text, revision: old.revision + 1 } } }
       }),
+    setChannelAudience: (id, audience) =>
+      set((state) => {
+        const old = state.channelDrafts[id] ?? EMPTY_CHANNEL_DRAFT
+        if (old.pending !== undefined || old.audience === audience) return state
+        return { channelDrafts: { ...state.channelDrafts, [id]: { ...old, audience, revision: old.revision + 1 } } }
+      }),
     setChannelAttachments: (id, attachments) =>
       set((state) => {
         const old = state.channelDrafts[id] ?? EMPTY_CHANNEL_DRAFT
@@ -60,7 +76,13 @@ export function createChannelDraftState(
         !attachments.every(isReadyAttachment)
       )
         return undefined
-      const token = { text: old.text.trim(), attachments, revision: old.revision, request: ++request }
+      const token = {
+        text: old.text.trim(),
+        audience: old.audience,
+        attachments,
+        revision: old.revision,
+        request: ++request,
+      }
       sends.set(token.request, { text: old.text, attachments })
       set((state) => ({ channelDrafts: { ...state.channelDrafts, [id]: { ...old, pending: token.request } } }))
       return token
@@ -74,6 +96,7 @@ export function createChannelDraftState(
         const sentIds = new Set(success ? sent?.attachments.map((item) => item.id) : [])
         const next: ChannelDraft = {
           text: success && old.text === sent?.text ? '' : old.text,
+          ...(old.audience === undefined ? {} : { audience: old.audience }),
           revision: old.revision,
           ...(old.attachments ? { attachments: old.attachments.filter((item) => !sentIds.has(item.id)) } : {}),
         }

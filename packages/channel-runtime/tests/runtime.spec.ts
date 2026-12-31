@@ -2097,6 +2097,73 @@ describe('ChannelRuntime M1 lane', () => {
     expect(context.runtimeRepository.admissions).toHaveLength(2)
   })
 
+  it('admits private console inputs once even for a passive connection, injecting safely while busy', async () => {
+    const c = await setup()
+    const channelId = c.channel.id
+    const binding = c.coreRepository.getBinding(channelId)!
+    c.coreRepository.replaceBinding({ ...binding, triggerPolicy: 'mentioned-or-replied' })
+    Object.assign(c.adapter.capabilities.outbound, { proactiveSend: false })
+    const input = { channelId, clientRequestId: 'private-1', parts: [{ type: 'text' as const, text: '/status 示例' }] }
+    const first = await c.runtime.postConsoleInput(input)
+    expect(first.inserted).toBe(true)
+    expect(await c.runtime.postConsoleInput(input)).toEqual({ ...first, inserted: false })
+    expect(c.admissionCalls).toHaveLength(1)
+    expect(c.admissionCalls[0]).toMatchObject({
+      mode: 'followup',
+      triggerEventId: first.channelEventId,
+      replyRequired: false,
+      events: [{ kind: 'control', facts: { consoleInput: true }, parts: input.parts }],
+    })
+    expect(c.admissionCalls[0]?.events[0]?.senderMemberId).toBeUndefined()
+    c.setNow(125)
+    c.setSessionStatus('running')
+    await c.runtime.postConsoleInput({ ...input, clientRequestId: 'private-2' })
+    expect(c.admissionCalls[1]).toMatchObject({ mode: 'inject', replyRequired: false })
+    expect(c.sessionCalls.some((call) => call.startsWith('interrupt:'))).toBe(false)
+    expect(c.adapter.deliveries).toHaveLength(0)
+    expect(c.runtimeRepository.outbounds.size).toBe(0)
+    await expect(c.runtime.sendAdminConsoleMessage({ ...input, channelOnly: true })).rejects.toThrow('proactive')
+  })
+
+  it('rejects private inputs with no responding agent and rejects a forged sender', async () => {
+    const c = await setup()
+    const channelId = c.channel.id
+    const binding = c.coreRepository.getBinding(channelId)!
+    const input = { channelId, parts: [{ type: 'text' as const, text: '仅内部' }] }
+    await expect(
+      c.runtime.acceptChannelInbound({
+        ...inbound(c.connection.id, channelId),
+        facts: { consoleInput: true },
+      }),
+    ).rejects.toThrow('平台消息')
+    c.coreRepository.replaceBinding({ ...binding, paused: true })
+    await expect(c.runtime.postConsoleInput(input)).rejects.toThrow('无法处理')
+    c.coreRepository.replaceBinding({ ...binding, triggerPolicy: 'observe-only' })
+    await expect(c.runtime.postConsoleInput(input)).rejects.toThrow('无法处理')
+    c.coreRepository.clearBinding(channelId)
+    await expect(c.runtime.postConsoleInput(input)).rejects.toThrow('尚未绑定')
+    expect(c.sessionCalls).toEqual([])
+    expect(c.adapter.deliveries).toHaveLength(0)
+  })
+
+  it('delivers an isolated message with a receipt without opening a session or telling an active one', async () => {
+    const c = await setup()
+    const input = { channelId: c.channel.id, channelOnly: true, parts: [{ type: 'text' as const, text: '仅群内' }] }
+    c.adapter.queueReceipt({ status: 'sent', platformMessageId: 'isolated-1' })
+    await expect(c.runtime.sendAdminConsoleMessage(input)).resolves.toMatchObject({ status: 'sent' })
+    expect(c.sessionCalls).toEqual([])
+    const outbound = [...c.runtimeRepository.outbounds.values()][0]!
+    expect(outbound.intent.episodeId).toBeUndefined()
+    expect(outbound.intent.sourceTurnId).toBe('admin-console-isolated')
+    await c.runtime.acceptChannelInbound(inbound(c.connection.id, c.channel.id))
+    const before = [...c.sessionCalls]
+    c.setSessionStatus('running')
+    c.adapter.queueReceipt({ status: 'sent', platformMessageId: 'isolated-2' })
+    await c.runtime.sendAdminConsoleMessage(input)
+    expect(c.adapter.deliveries.map(({ parts }) => parts)).toEqual([input.parts, input.parts])
+    expect(c.sessionCalls).toEqual(before)
+  })
+
   it('sends admin console outbound as the robot account and notifies the session without a model turn', async () => {
     const context = await setup()
     context.adapter.queueReceipt({ status: 'sent', platformMessageId: 'console-1' })
@@ -4146,6 +4213,22 @@ describe('ChannelRuntime startup backlog sweep (R-348)', () => {
     expect(hooks.decided).toHaveLength(4)
     expect(republished).toEqual([])
     await again.runtime.dispose()
+  })
+
+  it('recovers a committed private input without invoking platform hooks or requiring a reply', async () => {
+    const c = await setup()
+    const event = c.core.appendInbound({
+      ...inbound(c.connection.id, c.channel.id),
+      kind: 'control',
+      facts: { consoleInput: true },
+    }).event
+    const hooks = recordingHooks()
+    const after = restart(c, { inboundHooks: hooks.gate })
+    await after.runtime.openAdmission()
+    expect(hooks.decided).toEqual([])
+    expect(c.admissionCalls).toHaveLength(1)
+    expect(c.admissionCalls[0]).toMatchObject({ replyRequired: false, triggerEventId: event.id })
+    expect(c.adapter.deliveries).toHaveLength(0)
   })
 
   it('skips command recognition for agents whose hooks do not cover the message', async () => {

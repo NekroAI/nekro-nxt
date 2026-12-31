@@ -2,7 +2,7 @@ import sharp from 'sharp'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import type { ContentBlock, PromptCapabilities } from '@agentclientprotocol/sdk'
-import type { AgentSessionDriver } from '@nekro-nxt/channel-runtime'
+import { isConsoleInput, type AgentSessionDriver } from '@nekro-nxt/channel-runtime'
 import {
   DEFAULT_CHANNEL_CONTEXT_POLICY,
   promptDocumentPlainText,
@@ -21,6 +21,7 @@ import { memberNoteAttachments } from '../member-notes.js'
 import { formatContextTime } from '../scheduled-tasks.js'
 import {
   REQUEST_IMAGE_MAX_SIDE,
+  CONSOLE_INPUT_HEADER,
   historyEntryLine,
   historyPartsText,
   memberLabel,
@@ -146,7 +147,11 @@ export class AcpChannel {
   }
 
   private line(event: ChannelEventRecord, previous?: number) {
-    const sender = event.senderMemberId ? ' ' + this.label(event.senderMemberId) : ''
+    const sender = isConsoleInput(event)
+      ? CONSOLE_INPUT_HEADER
+      : event.senderMemberId
+        ? ' ' + this.label(event.senderMemberId)
+        : ''
     const mention = event.facts?.['mentionedBot'] === true ? '（提到了你）' : ''
     const job = event.kind === 'control' && event.facts?.['extensionJob'] ? '〔定时任务到期〕' : ''
     const header = '[' + formatContextTime(event.receivedAt, previous) + ' · ' + event.logicalMessageId + ']'

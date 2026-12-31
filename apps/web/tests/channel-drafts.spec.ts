@@ -2,6 +2,25 @@ import { describe, expect, it } from 'vitest'
 import { createUiStateStore } from '../src/ui-state.js'
 
 describe('runtime-owned channel drafts', () => {
+  it('keeps each audience across success, failure and channel switches, locking it during a send', () => {
+    const store = createUiStateStore()
+    const actions = store.getState()
+    actions.setChannelAudience('a', 'agent-only')
+    actions.setChannelDraft('a', '合成内部消息')
+    const first = actions.beginChannelSend('a')!
+    expect(first.audience).toBe('agent-only')
+    actions.setChannelAudience('a', undefined)
+    actions.setChannelAudience('b', 'channel-only')
+    actions.finishChannelSend('a', first.revision, first.request, false)
+    expect(store.getState().channelDrafts['a']).toMatchObject({ audience: 'agent-only', text: '合成内部消息' })
+    const second = actions.beginChannelSend('a')!
+    actions.finishChannelSend('a', second.revision, second.request, true)
+    expect(store.getState().channelDrafts['a']).toMatchObject({ audience: 'agent-only', text: '' })
+    actions.setChannelAudience('a', undefined)
+    expect(store.getState().channelDrafts['a']?.audience).toBeUndefined()
+    expect(store.getState().channelDrafts['b']?.audience).toBe('channel-only')
+  })
+
   it('isolates sends, edits and late completions by channel and request', () => {
     const store = createUiStateStore()
     const actions = store.getState()

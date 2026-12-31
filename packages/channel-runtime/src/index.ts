@@ -27,6 +27,7 @@ import {
   ChannelMemberIdSchema,
   EpisodeHandoffIdSchema,
   EpisodeIdSchema,
+  messagePartAssetIds,
   RESPONSE_WAIT_MIN_QUIET_SECONDS,
   resolveResponseTiming,
   type ResolvedResponseTiming,
@@ -109,9 +110,14 @@ export interface AdmissionRecord {
 export type OutboundState = 'planned' | 'sending' | 'sent' | 'partially-sent' | 'failed' | 'unknown'
 
 export const ADMIN_CONSOLE_SOURCE_TURN = 'admin-console'
+export const ISOLATED_CONSOLE_SOURCE_TURN = 'admin-console-isolated'
 
 export const isAdminConsoleOutbound = (sourceTurnId: string | undefined): boolean =>
-  sourceTurnId === ADMIN_CONSOLE_SOURCE_TURN
+  sourceTurnId === ADMIN_CONSOLE_SOURCE_TURN || sourceTurnId === ISOLATED_CONSOLE_SOURCE_TURN
+
+/** A host-authored input that never went to the external platform. */
+export const isConsoleInput = (event: { readonly facts?: ChannelEventRecord['facts'] }): boolean =>
+  event.facts?.['consoleInput'] === true
 
 export interface ChannelFact {
   readonly channelId: ChannelId
@@ -128,7 +134,7 @@ export interface OutboundIntentRecord {
   readonly channelId?: ChannelId
   readonly commandExecutionId?: string
   readonly commandOrdinal?: number
-  /** Host notice (an extension request or its outcome); neither an agent's message nor a command reply. */
+  /** Durable id for a host delivery without a session, including isolated console sends. */
   readonly noticeKey?: string
   readonly sourceTurnId?: string
   readonly parts: readonly MessagePart[]
@@ -198,6 +204,8 @@ export const isConsoleAnchorHistory = (entry: ChannelHistoryEntry): boolean =>
 
 /** Narrows a history read or search; every bound is optional and they combine with AND. */
 export interface ChannelHistoryFilter {
+  /** Agent reads are the default. The management timeline sees both modes, extensions see neither. */
+  readonly viewer?: 'console' | 'extension'
   /** Inclusive lower bound on `occurredAt`. */
   readonly since?: number
   /** Exclusive upper bound on `occurredAt`. */
@@ -786,6 +794,7 @@ export class ChannelRuntime {
   }
 
   async acceptChannelInbound(input: AdapterChannelInboundEvent): Promise<InboundCommitResult> {
+    if (isConsoleInput(input)) throw new Error('平台消息不能标记为管理员内部消息。')
     const event = this.#sanitizeInbound(input)
     const commit = this.#commands?.commitInbound(event) ?? this.#core.appendInbound(event)
     if (this.#commands?.excludes(commit.event)) {
@@ -1115,7 +1124,7 @@ export class ChannelRuntime {
     if (this.#commands?.excludes(event)) return false
     // Pause outranks every automatic path, including jobs and forced hook decisions.
     if (binding.paused) return false
-    if (isExtensionJobEvent(event)) return binding.triggerPolicy !== 'observe-only'
+    if (isExtensionJobEvent(event) || isConsoleInput(event)) return binding.triggerPolicy !== 'observe-only'
     const decision = this.#hookDecision(binding, event)
     if (decision?.hidden === true || decision?.trigger === 'suppress') return false
     if (decision?.trigger === 'force') return binding.triggerPolicy !== 'observe-only'
@@ -1172,9 +1181,11 @@ export class ChannelRuntime {
     return this.#core.describeChannelMember(event.channelId, event.senderMemberId)?.kind === 'local-account'
   }
 
-  /** A scheduled job wakes the agent without obliging it to speak. */
+  /** A scheduled job or an internal console input may wake the agent without obliging it to speak. */
   #replyRequired(binding: BindingRecord, events: readonly ChannelEventRecord[]): boolean {
-    return events.some((event) => !isExtensionJobEvent(event) && this.#triggered(binding, event))
+    return events.some(
+      (event) => !isExtensionJobEvent(event) && !isConsoleInput(event) && this.#triggered(binding, event),
+    )
   }
 
   #visibleEvents(binding: BindingRecord, events: readonly ChannelEventRecord[]): readonly ChannelEventRecord[] {
@@ -1573,9 +1584,48 @@ export class ChannelRuntime {
     return result
   }
 
+  /** Admit the administrator's input as a durable control event, without a platform sender or delivery. */
+  async postConsoleInput(input: {
+    readonly channelId: ChannelId
+    readonly parts: readonly MessagePart[]
+    readonly clientRequestId?: string
+  }): Promise<InboundCommitResult> {
+    const channel = this.#coreRepository.getChannel(input.channelId)
+    if (!channel || channel.kind === 'internal') throw new Error('内部消息只用于外部频道。')
+    const binding = this.#coreRepository.getBinding(channel.id)
+    if (!binding) throw new Error('这个频道尚未绑定智能体。')
+    if (binding.paused || binding.triggerPolicy === 'observe-only' || !this.#admissionAllowed(binding.agentId))
+      throw new Error('当前智能体无法处理内部消息。')
+    const connection = this.#coreRepository.getConnection(channel.connectionId)
+    if (!connection) throw new Error('频道连接不存在。')
+    const now = this.#timestamp()
+    const commit = this.#core.appendInbound(
+      this.#sanitizeInbound({
+        connectionId: channel.connectionId,
+        channelId: channel.id,
+        adapterKey: connection.adapterKey,
+        kind: 'control',
+        parts: [...input.parts],
+        assetOccurrences: input.parts.flatMap((part, partIndex) =>
+          messagePartAssetIds(part).map((assetId) => ({ partIndex, assetId })),
+        ),
+        platformTimestamp: now,
+        receivedAt: now,
+        dedupeKey: `console-input:${channel.id}:${input.clientRequestId ?? this.#nextUlid()}`,
+        facts: { consoleInput: true },
+      }),
+    )
+    if (commit.inserted) {
+      this.#publishFact({ channelId: channel.id, kind: 'inbound', sourceId: commit.event.id })
+      await this.#route(binding, commit.event)
+    }
+    return { channelEventId: commit.event.id, inserted: commit.inserted }
+  }
+
   async sendAdminConsoleMessage(input: {
     readonly channelId: ChannelId
     readonly parts: readonly MessagePart[]
+    readonly channelOnly?: boolean
     readonly clientRequestId?: string
     readonly signal?: AbortSignal
   }): Promise<SendMessageResult> {
@@ -1592,6 +1642,16 @@ export class ChannelRuntime {
       throw new Error('Adapter does not allow proactive send.')
     }
     return this.#withLane(channel.id, binding.agentId, async () => {
+      // The Outbox keeps the delivery and its receipt. No session, attention window or model input is created.
+      if (input.channelOnly) {
+        return this.#delivery.sendHostNotice({
+          channelId: channel.id,
+          noticeKey: `console-isolated:${channel.id}:${input.clientRequestId ?? this.#nextUlid()}`,
+          sourceTurnId: ISOLATED_CONSOLE_SOURCE_TURN,
+          parts: input.parts,
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        })
+      }
       const openedAt = this.#consoleOpenedAtEvent(channel)
       const episode = await this.#ensureActiveEpisode(binding, openedAt)
       const result = await this.sendMessage({
@@ -2247,7 +2307,9 @@ export class ChannelRuntime {
     )
     // Hidden facts still advance the Admission cursor with visible ones, but never form an Admission on their own.
     if (this.#visibleEvents(binding, candidateEvents).length === 0) return
-    const feedbackLeaseId = await this.#feedback.startProcessingFeedback(binding, episode, wake.feedbackEvent ?? event)
+    const feedbackLeaseId = isConsoleInput(event)
+      ? undefined
+      : await this.#feedback.startProcessingFeedback(binding, episode, wake.feedbackEvent ?? event)
     if (!this.#admissionAllowed(binding.agentId)) {
       if (feedbackLeaseId !== undefined) await this.#feedback.cleanupEpisodeFeedback(episode.id, 'cancelled')
       return

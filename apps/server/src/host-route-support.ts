@@ -1,7 +1,14 @@
 import { extensionManifestSchema } from '@nekro-nxt/extension-runtime'
 import type { HostApiResponse, DshPluginPackageIdSchema, EpisodeIdSchema, OutboundIntentId } from '@nekro-nxt/contracts'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
-import { isAdminConsoleOutbound, type ChannelFact, type ChannelHistoryEntry } from '@nekro-nxt/channel-runtime'
+import {
+  isAdminConsoleOutbound,
+  isConsoleInput,
+  ISOLATED_CONSOLE_SOURCE_TURN,
+  type ChannelFact,
+  type ChannelHistoryEntry,
+  type ChannelHistoryFilter,
+} from '@nekro-nxt/channel-runtime'
 import {
   ANTIGRAVITY_ENGINE,
   ChannelEventIdSchema,
@@ -520,6 +527,16 @@ const localAgentOf = (
 export const projectHistoryEntry = (runtime: NekroRuntime, entry: ChannelHistoryEntry): HostSnapshotMessage => {
   const parts = decorateMessageParts(runtime, entry.parts)
   if (entry.source === 'channel-event') {
+    if (isConsoleInput(entry))
+      return {
+        id: entry.sourceId,
+        channelId: entry.channelId,
+        role: 'system',
+        origin: 'admin-console',
+        audience: 'agent-only',
+        parts,
+        occurredAt: entry.occurredAt,
+      }
     const sender =
       entry.senderMemberId === undefined ? undefined : runtime.repository.getChannelMember(entry.senderMemberId)
     const scheduledTask = scheduledTaskFact(entry.facts)
@@ -574,7 +591,8 @@ export const projectHistoryEntry = (runtime: NekroRuntime, entry: ChannelHistory
   const resolution = runtime.repository.projections.getLatestOutboundResolution(
     OutboundIntentIdSchema.parse(entry.sourceId),
   )
-  const notice = entry.noticeKey === undefined ? undefined : parseNoticeKey(entry.noticeKey)
+  const isolated = entry.sourceTurnId === ISOLATED_CONSOLE_SOURCE_TURN
+  const notice = entry.noticeKey === undefined || isolated ? undefined : parseNoticeKey(entry.noticeKey)
   const outboundProcessing =
     command === undefined && notice === undefined
       ? outboundProcessingFact(runtime, OutboundIntentIdSchema.parse(entry.sourceId))
@@ -592,6 +610,7 @@ export const projectHistoryEntry = (runtime: NekroRuntime, entry: ChannelHistory
       ? {}
       : { deliveryResolution: { action: resolution.action, resolvedAt: resolution.createdAt } }),
     ...(isAdminConsoleOutbound(entry.sourceTurnId) ? { origin: 'admin-console' as const } : {}),
+    ...(isolated ? { audience: 'channel-only' as const } : {}),
     ...(outboundProcessing === undefined ? {} : { outboundProcessing }),
   }
 }
@@ -677,7 +696,7 @@ export const projectConnectionEvent = (runtime: NekroRuntime, event: ConnectionE
 export const buildSnapshotMessage = (
   runtime: NekroRuntime,
   channelId: ChannelId,
-  options: {
+  options: ChannelHistoryFilter & {
     readonly limit?: number
     readonly before?: { readonly occurredAt: number; readonly sourceId: string }
   } = {},
