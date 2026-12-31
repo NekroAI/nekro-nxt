@@ -285,6 +285,8 @@ const createNetworkRequest = async (
       {
         method,
         headers: Object.fromEntries(headers.entries()),
+        // A proxy would resolve the hostname again instead of using the validated address.
+        agent: false,
         lookup: pinnedLookup(resolved),
         ...(url.protocol === 'https:' && !isIP(normalizeUrlHostname(url))
           ? { servername: normalizeUrlHostname(url) }
