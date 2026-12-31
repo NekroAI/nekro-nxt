@@ -1,38 +1,29 @@
 import { spawn, execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, createReadStream, existsSync } from 'node:fs'
-import { access, chmod, lstat, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  access,
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { grantArgs, launcherPath, probe } from '@deepseek-ai/node-addon-system/landlock-run'
 import { extract } from 'tar'
 import type { HostApiResponse } from '@nekro-nxt/contracts'
-import { downloadPinnedFile } from '../runtime-download.js'
+import { acpHandshake, cliRelease, manifestUrl } from './release.js'
 import { AcpConfigError } from './model.js'
 
-export const cliVersion = '1.6.5'
-// Pinned Linux archives verified against Google's SHA-512 manifests. Never execute a floating release.
-const base = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.5-6320729260687360/'
-const builds = {
-  arm64: {
-    url: base + 'linux-arm/cli_linux_arm64.tar.gz',
-    bytes: 122522488,
-    sha256: 'd6e8f61839a3a4a6fa9e81c2c2621dca02949173f1fa6bc5676f89b8b65abd77',
-    executable: '1358e4e48e59cb27444b34ae3e3dd8748486100ec76d643b187adccd0d0147ab',
-  },
-  x64: {
-    url: base + 'linux-x64/cli_linux_x64.tar.gz',
-    bytes: 133610803,
-    sha256: '308f1921e3148e6bd0a3414c033b2e131eca530016c633bb3a0283c7c2d5130b',
-    executable: 'effda63696d55f797d5035dcbb36337b02d74ac627c1d01ea2919feef2007056',
-  },
-}
-const cliBuild = () => {
-  if (process.platform !== 'linux' || (process.arch !== 'arm64' && process.arch !== 'x64'))
-    throw new AcpConfigError('Antigravity 需要 Linux x86_64 或 ARM64。')
-  return builds[process.arch]
-}
 const unavailable = '当前环境无法隔离 Antigravity 的文件访问，请检查宿主机的 Landlock 支持。'
 const run = promisify(execFile)
 const system = [
@@ -58,6 +49,20 @@ const system = [
 // Keep the Google profile out of the workspace, and the server environment out of all CLI processes.
 export function cliEnvironment(home: string, work: string, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { HOME: home, TMPDIR: work, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }
+  if (process.platform === 'win32') {
+    const system = source['SystemRoot'] ?? 'C:\\Windows'
+    Object.assign(env, {
+      USERPROFILE: home,
+      APPDATA: join(home, 'AppData', 'Roaming'),
+      LOCALAPPDATA: join(home, 'AppData', 'Local'),
+      TEMP: work,
+      TMP: work,
+      SystemRoot: system,
+      WINDIR: system,
+      ComSpec: join(system, 'System32', 'cmd.exe'),
+      PATH: [join(system, 'System32'), join(system, 'System32', 'WindowsPowerShell', 'v1.0')].join(';'),
+    })
+  }
   for (const key of ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'TZ'])
     if (source[key]) env[key] = source[key]
   return env
@@ -68,6 +73,7 @@ export function cliGrants(binary: string, config: string, profile: string, work:
 }
 
 async function requireIsolation() {
+  if (process.platform !== 'linux') return
   const verdict = probe()
   if (verdict === 'full') return
   if (verdict === 'partial') {
@@ -125,7 +131,43 @@ async function privateDirectory(root: string, parts: string[]) {
 }
 type Status = HostApiResponse<'antigravityAccount'>
 
-/** Official Linux image only. One pinned binary and login per data root, one private hook configuration per process. */
+// The CLI can access its own profile, the current process configuration and scratch space.
+export function cliCommand(binary: string, args: readonly string[], config: string, profile: string, work: string) {
+  if (process.platform === 'linux')
+    return [launcherPath(), [...cliGrants(binary, config, profile, work), '--', binary, ...args]] as const
+  if (process.platform === 'darwin') {
+    const reads = [
+      '/System/Library',
+      '/System/Cryptexes',
+      '/usr',
+      '/bin',
+      '/dev',
+      '/private/etc',
+      '/private/var/db/timezone',
+      '/Library/Preferences',
+      config,
+      profile,
+      work,
+    ]
+    const within = (path: string) => '(subpath ' + JSON.stringify(path) + ')'
+    const policy = [
+      '(version 1) (allow default) (deny file-read-data file-write*)',
+      // dyld reads the root directory itself on startup.
+      '(allow file-read-data (literal "/") (literal ' +
+        JSON.stringify(binary) +
+        ') ' +
+        reads.map(within).join(' ') +
+        ')',
+      '(allow file-write* (literal "/dev/null") ' + within(profile) + ' ' + within(work) + ')',
+    ].join(' ')
+    return ['/usr/bin/sandbox-exec', ['-p', policy, binary, ...args]] as const
+  }
+  return [binary, [...args]] as const
+}
+
+export const acpArgs = ['acp', '--disable-telemetry', '--include-default-customizations=false', '--process-per-session']
+
+/** Desktop and official images share the installer. Only an explicit installation contacts the release service. */
 export class LocalAntigravity {
   private readonly folder: string
   private readonly binary: string
@@ -135,26 +177,32 @@ export class LocalAntigravity {
   private isolation: Promise<void> | undefined
   private installing: Promise<void> | undefined
   private readonly controller = new AbortController()
+  private version: string | undefined
+  private bytes: number | undefined
   private received = 0
-  private failed = false
+  private failure: string | undefined
   constructor(
     private readonly root: string,
     private readonly download: typeof fetch = fetch,
   ) {
     this.folder = resolve(root, 'runtimes', 'antigravity')
-    this.binary = join(this.folder, 'agy-' + cliVersion + '-' + process.arch)
+    this.binary = join(
+      this.folder,
+      'agy-' + process.platform + '-' + process.arch + (process.platform === 'win32' ? '.exe' : ''),
+    )
   }
   private async ready() {
-    const build = cliBuild()
+    manifestUrl(process.platform, process.arch)
     await (this.isolation ??= requireIsolation())
     this.checking ??= (async () => {
       const stat = await lstat(this.binary).catch(() => undefined)
-      if (!stat?.isFile() || !(stat.mode & 0o100)) return false
-      if ((await realpath(this.folder)) !== this.folder)
+      if (!stat?.isFile() || (process.platform !== 'win32' && !(stat.mode & 0o100))) return false
+      if ((await realpath(this.folder)) !== join(await realpath(this.root), 'runtimes', 'antigravity'))
         throw new AcpConfigError('Antigravity 的数据目录不能使用符号链接。')
       const key = [stat.ino, stat.size, stat.ctimeMs].join('/')
       if (this.verified === key) return true
-      if ((await digest(this.binary)) !== build.executable) return false
+      const expected = await readFile(this.binary + '.sha256', 'utf8').catch(() => '')
+      if (!expected || (await digest(this.binary)) !== expected) return false
       await access(this.binary, constants.X_OK).catch(() => {
         throw new AcpConfigError('无法运行 Antigravity，请允许在数据目录中执行程序。')
       })
@@ -166,14 +214,15 @@ export class LocalAntigravity {
     return this.checking
   }
   async installation(install: boolean): Promise<Status | undefined> {
-    const build = cliBuild()
     if (await this.ready()) return
     if (install && !this.installing) {
+      this.bytes = undefined
+      this.version = undefined
       this.received = 0
-      this.failed = false
+      this.failure = undefined
       this.installing = this.install()
-        .catch(() => {
-          this.failed = true
+        .catch((error: unknown) => {
+          this.failure = error instanceof AcpConfigError ? error.message : '安装失败，请检查网络和可用空间后重试。'
         })
         .finally(() => {
           this.installing = undefined
@@ -181,80 +230,145 @@ export class LocalAntigravity {
     }
     return {
       state: 'not-installed',
-      version: cliVersion,
-      bytes: build.bytes,
+      ...(this.version ? { version: this.version } : {}),
+      ...(this.bytes ? { bytes: this.bytes } : {}),
       received: this.received,
       installing: !!this.installing,
-      failed: this.failed,
+      failed: !!this.failure,
+      ...(this.failure ? { detail: this.failure } : {}),
     }
   }
   private async install() {
-    const build = cliBuild()
     await privateDirectory(this.root, ['runtimes', 'antigravity'])
     // One server owns this data root. Discard an interrupted download before retrying.
     const temp = join(this.folder, '.install')
     await rm(temp, { recursive: true, force: true })
     await mkdir(temp, { mode: 0o700 })
     try {
-      const target = join(temp, 'agy.tar.gz')
-      const signal = this.controller.signal
-      await downloadPinnedFile(
-        { target, urls: [build.url], sha256: build.sha256, bytes: build.bytes },
-        {
-          fetch: (url, options) =>
-            this.download(url, {
-              ...options,
-              redirect: 'error',
-              signal: AbortSignal.any([signal, ...(options?.signal ? [options.signal] : [])]),
-            }),
-          onProgress: (received) => {
-            this.received = received
-          },
-        },
-      )
-      await extract({
-        file: target,
-        cwd: temp,
-        strict: true,
-        filter: (path, entry) => path === 'antigravity' && 'type' in entry && entry.type === 'File',
+      const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(10 * 60_000)])
+      const manifest = await this.download(manifestUrl(process.platform, process.arch), {
+        redirect: 'error',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
       })
-      const binary = join(temp, 'antigravity')
-      if ((await digest(binary)) !== build.executable) throw new Error('程序校验失败。')
+      if (!manifest.ok) throw new Error('无法获取 Antigravity 版本。')
+      const release = cliRelease.parse(await manifest.json())
+      this.version = release.version
+      const response = await this.download(release.url, { redirect: 'error', signal })
+      if (!response.ok || !response.body) throw new Error('下载失败。')
+      const limit = 512 * 1024 * 1024
+      const bytes = Number(response.headers.get('content-length'))
+      if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > limit) throw new Error('安装包大小异常。')
+      this.bytes = bytes || undefined
+      const windows = process.platform === 'win32'
+      const binary = join(temp, windows ? 'antigravity.exe' : 'antigravity')
+      const target = windows ? binary : join(temp, 'agy.tar.gz')
+      const hash = createHash('sha512')
+      const file = await open(target, 'wx', 0o600)
+      try {
+        const reader = response.body.getReader()
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          this.received += value.byteLength
+          if (this.received > (this.bytes ?? limit)) {
+            await reader.cancel()
+            throw new Error('安装包过大。')
+          }
+          hash.update(value)
+          await file.writeFile(value)
+        }
+      } finally {
+        await file.close()
+      }
+      if ((this.bytes && this.received !== this.bytes) || hash.digest('hex') !== release.sha512)
+        throw new AcpConfigError('安装包校验失败，请重新安装。')
+      if (!windows)
+        await extract({
+          file: target,
+          cwd: temp,
+          strict: true,
+          filter: (path, entry) => path === 'antigravity' && 'type' in entry && entry.type === 'File',
+        })
       await chmod(binary, 0o500)
+      await this.checkProtocol(binary, temp)
+      await writeFile(binary + '.sha256', await digest(binary), { mode: 0o600, flag: 'wx' })
       signal.throwIfAborted()
+      await rename(binary + '.sha256', this.binary + '.sha256')
       await rename(binary, this.binary)
     } finally {
       await rm(temp, { recursive: true, force: true })
     }
   }
+  private async checkProtocol(binary: string, temp: string) {
+    const work = await mkdtemp(join(temp, 'probe-'))
+    const [command, args] = cliCommand(binary, acpArgs, work, work, work)
+    const result = run(command, args, {
+      cwd: work,
+      env: cliEnvironment(work, work),
+      windowsHide: true,
+      timeout: 20_000,
+      signal: this.controller.signal,
+    })
+    result.child.stdin
+      ?.on('error', () => {})
+      .end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: 1, clientCapabilities: {} },
+        }) + '\n',
+      )
+    const { stdout } = await result.catch(() => {
+      throw new AcpConfigError('无法启动 Antigravity，请检查数据目录是否允许执行程序。')
+    })
+    const message: unknown = JSON.parse(stdout)
+    if (
+      !message ||
+      typeof message !== 'object' ||
+      !('result' in message) ||
+      !acpHandshake.safeParse(message.result).success
+    )
+      throw new AcpConfigError('当前 Antigravity 不支持所需的会话功能。')
+  }
   async start(args: readonly string[], settings: unknown, hooks?: unknown) {
     if (!(await this.ready())) throw new AcpConfigError('请在「设置 → 运行引擎 → Antigravity」安装后再登录。')
-    const profile = await privateDirectory(this.root, this.profileParts)
-    const home = await mkdtemp(join(tmpdir(), 'nxt-agy-'))
+    const profile = await privateDirectory(await realpath(this.root), this.profileParts)
+    const home = await realpath(await mkdtemp(join(tmpdir(), 'nxt-agy-')))
     const work = join(home, 'work')
     const clean = () => rm(home, { recursive: true, force: true })
     try {
       const config = join(home, '.gemini', 'config')
       await mkdir(config, { recursive: true, mode: 0o700 })
       await mkdir(work, { mode: 0o700 })
-      await symlink(profile, join(home, '.gemini', 'antigravity-cli'), 'dir')
+      await symlink(
+        profile,
+        join(home, '.gemini', 'antigravity-cli'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      )
       // Shared settings are identical for every process. Publish atomically, never mix in per-channel tokens.
       const staging = join(profile, '.settings-' + randomUUID())
       await writeFile(staging, JSON.stringify(settings), { mode: 0o600, flag: 'wx' })
       await rename(staging, join(profile, 'settings.json'))
       await writeFile(join(config, 'hooks.json'), JSON.stringify(hooks ?? {}), { mode: 0o400 })
-      const grants = cliGrants(this.binary, config, profile, work)
-      const proc = spawn(launcherPath(), [...grants, '--', this.binary, ...args], {
+      const [command, argv] = cliCommand(await realpath(this.binary), args, config, profile, work)
+      const proc = spawn(command, argv, {
         cwd: work,
         env: cliEnvironment(home, work),
-        detached: true,
+        detached: process.platform !== 'win32',
+        windowsHide: true,
         stdio: 'pipe',
       })
       let ended = false
       const kill = () => {
         if (!ended && proc.pid)
           try {
-            process.kill(-proc.pid, 'SIGKILL')
+            if (process.platform === 'win32') {
+              if (proc.exitCode === null && proc.signalCode === null)
+                execFile('taskkill.exe', ['/pid', String(proc.pid), '/t', '/f'], { windowsHide: true }, (error) => {
+                  if (error) proc.kill()
+                })
+            } else process.kill(-proc.pid, 'SIGKILL')
           } catch {
             /* Already exited. */
           }

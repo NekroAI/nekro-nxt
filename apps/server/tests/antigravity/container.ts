@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type Stream } from '@agentclientprotocol/sdk'
 
-const image = 'nxt-agy-lab:1.6.5'
+const image = 'nxt-agy-lab:local'
 const profile = 'nxt-agy-lab-profile'
 const label = 'ai.nekro.nxt=acp-lab'
 

@@ -7,7 +7,7 @@ import { type Readable, Writable } from 'node:stream'
 import { promisify } from 'node:util'
 import { ndJsonStream, type AgentApp, type Stream } from '@agentclientprotocol/sdk'
 import { openChildHooks, type HookReceiver } from './child-hooks.js'
-import { cliVersion, type LocalAntigravity } from './local.js'
+import { acpArgs, type LocalAntigravity } from './local.js'
 import { AcpConfigError } from './model.js'
 
 export type AcpLaunch = (
@@ -20,7 +20,7 @@ export type AcpLaunch = (
   activate?: (remote: string, signal: AbortSignal) => void
 }>
 const docker = promisify(execFile)
-const image = 'nxt-agy:' + cliVersion
+const image = 'nxt-agy:local'
 export const toolNames = [
   'send_channel_message',
   'finish_channel_turn',
@@ -104,11 +104,7 @@ export const launchAntigravity: AcpLaunch = async (receive, local) => {
   if (local) {
     const listener = receive ? await openChildHooks(receive, '127.0.0.1') : undefined
     try {
-      const child = await local.start(
-        ['acp', '--disable-telemetry', '--include-default-customizations=false', '--process-per-session'],
-        channelSettings(),
-        listener?.config,
-      )
+      const child = await local.start(acpArgs, channelSettings(), listener?.config)
       const { proc, closed, kill, work } = child
       proc.stderr.resume()
       proc.stdin.on('error', () => {})

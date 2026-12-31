@@ -9,6 +9,7 @@ import type { SqliteCoreRepository, SubConversationRecord } from '@nekro-nxt/sto
 import type { AgentImageDiagnostics, ChannelMemberRelations } from '../session-image-context.js'
 import { readCompactionSettings } from '../compaction-settings.js'
 import { isOfficialImage } from '../command-host.js'
+import { acpHandshake } from './release.js'
 import { LocalAntigravity } from './local.js'
 import { AntigravityAccount } from './account.js'
 import { ExtensionSessionMountError } from '../persistent-extension-mounts.js'
@@ -90,7 +91,10 @@ export class SessionRouter implements AgentSessionDriver {
     private readonly port: AcpPort,
     private readonly launch: AcpLaunch = launchAntigravity,
   ) {
-    this.local = isOfficialImage() && launch === launchAntigravity ? new LocalAntigravity(root) : undefined
+    this.local =
+      (isOfficialImage() || process.env['NEKRO_HOST_KIND'] === 'desktop') && launch === launchAntigravity
+        ? new LocalAntigravity(root)
+        : undefined
     this.account = this.local ? AntigravityAccount.local(this.local) : new AntigravityAccount()
   }
 
@@ -138,20 +142,7 @@ export class SessionRouter implements AgentSessionDriver {
         connection.agent.request('initialize', { protocolVersion: 1, clientCapabilities: {} }),
       )
       const capabilities = init.agentCapabilities
-      const meta = capabilities?._meta?.['antigravity']
-      if (
-        init.protocolVersion !== 1 ||
-        !capabilities?.mcpCapabilities?.http ||
-        !capabilities.sessionCapabilities?.close ||
-        !capabilities.sessionCapabilities.resume ||
-        !meta ||
-        typeof meta !== 'object' ||
-        !('systemPrompt' in meta) ||
-        !meta.systemPrompt ||
-        typeof meta.systemPrompt !== 'object' ||
-        !('append' in meta.systemPrompt) ||
-        meta.systemPrompt.append !== true
-      )
+      if (!capabilities || !acpHandshake.safeParse(init).success)
         throw new AcpConfigError('当前版本不支持此操作，请联系管理员更新 Antigravity。')
       const folder = join(this.root, 'antigravity')
       mkdirSync(folder, { recursive: true, mode: 0o700 })
@@ -252,7 +243,8 @@ export class SessionRouter implements AgentSessionDriver {
       if (view) return view
       if (input.action === 'install') return this.account.request({ action: 'status', refresh: true })
     }
-    if (input.action === 'install') throw new AcpConfigError('请在官方 Docker 镜像中安装 Antigravity。')
+    if (input.action === 'install')
+      throw new AcpConfigError('从源码运行时，请在项目根目录执行 bash scripts/antigravity.sh prepare。')
     if (input.action === 'status' || input.action === 'usage' || input.action === 'cancel')
       return this.account.request(input)
     if (

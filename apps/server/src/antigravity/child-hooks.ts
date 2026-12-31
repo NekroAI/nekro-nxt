@@ -8,6 +8,32 @@ const denied = '{"decision":"deny","reason":"当前会话未授权这项操作�
 const invalid = '{"decision":"deny","reason":"无法识别工具请求，本次未执行。"}'
 const unavailable = '{"decision":"deny","reason":"暂时无法检查工具权限，本次未执行。请稍后重试。"}'
 
+// Windows ships PowerShell, but no Bash. Read the event as UTF-8 bytes, never as command text.
+function windowsHook(port: number, token: string) {
+  const script = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+try {
+  $client = [Net.Sockets.TcpClient]::new('127.0.0.1', ${port})
+  $client.ReceiveTimeout = 4000
+  $client.SendTimeout = 4000
+  $stream = $client.GetStream()
+  $writer = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($false))
+  $writer.Write("${token}" + [char]10)
+  $writer.Flush()
+  [Console]::OpenStandardInput().CopyTo($stream)
+  $writer.Write([string][char]10 + '.' + [char]10)
+  $writer.Flush()
+  $reply = [IO.StreamReader]::new($stream).ReadLine()
+  if (!$reply) { throw 'missing reply' }
+  [Console]::WriteLine($reply)
+} catch { [Console]::WriteLine('${unavailable}') } finally { if ($client) { $client.Dispose() } }`
+  return (
+    'powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ' +
+    Buffer.from(script, 'utf16le').toString('base64')
+  )
+}
+
 // A slow synchronous host query must not exhaust the CLI hook deadline for channel replies.
 export async function openChildHooks(
   receive: HookReceiver,
@@ -49,7 +75,12 @@ export async function openChildHooks(
     ' && { echo ' +
     token +
     '; cat; echo; echo .; } >&3 && IFS= read -r -t 4 answer <&3 && echo "$answer"'
-  const command = "timeout 5 bash -c '" + send + "' 2>/dev/null || echo '" + unavailable + "'"
+  const native = host === '127.0.0.1'
+  const runner = native && process.platform === 'darwin' ? '/bin/bash' : 'timeout 5 bash'
+  const command =
+    native && process.platform === 'win32'
+      ? windowsHook(address.port, token)
+      : runner + " -c '" + send + "' 2>/dev/null || echo '" + unavailable + "'"
   const handlers = [{ type: 'command', command }]
   const tools = [{ matcher: '.*', hooks: handlers }]
   return {

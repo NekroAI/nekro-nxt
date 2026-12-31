@@ -214,7 +214,8 @@ export class AntigravityAccount {
     await current.process.stop()
   }
   private async execute(input: Input | { action: 'query' }, beforeChange?: () => Promise<void>): Promise<View> {
-    if (input.action === 'install') return fail('请在官方 Docker 镜像中安装 Antigravity。')
+    if (input.action === 'install')
+      return fail('从源码运行时，请在项目根目录执行 bash scripts/antigravity.sh prepare。')
     if (input.action === 'finish' || input.action === 'cancel') {
       const attempt = this.pending
       if (!attempt || attempt.id !== input.id) return fail(expired)

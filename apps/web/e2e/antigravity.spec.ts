@@ -197,8 +197,7 @@ for (const width of [375, 1440]) {
           return route.fulfill({
             json: {
               state: 'not-installed',
-              version: '1.0.0',
-              bytes: 100000000,
+              ...(attempts === 2 ? { version: '2.3.4', bytes: 100000000 } : {}),
               received: attempts === 2 ? 50000000 : 0,
               installing: attempts === 2,
               failed: attempts === 1,
@@ -249,6 +248,7 @@ for (const width of [375, 1440]) {
     await page.getByRole('radio', { name: /Antigravity.*Beta/ }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(button('安装 Antigravity')).toBeVisible()
+    await expect(page.getByText('安装时获取最新版本。')).toBeVisible()
     await fits()
     await page.screenshot({ path: '.local/agy-install-' + width + '.png', animations: 'disabled' })
     await button('安装 Antigravity').click()

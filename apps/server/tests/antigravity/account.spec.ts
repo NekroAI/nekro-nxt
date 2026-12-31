@@ -75,7 +75,7 @@ it('accepts only complete Google URLs and single-line codes', () => {
   expect(loginUrl(url.replace('.com/', '.com.invalid/') + '\n')).toBeUndefined()
   const args = accountDockerArgs('example', 'nxt-agy-profile', ['login', '--no-browser'])
   expect(args).toContain('type=volume,src=nxt-agy-profile,dst=/profile')
-  expect(args.slice(-3)).toEqual(['nxt-agy:1.6.5', 'login', '--no-browser'])
+  expect(args.slice(-3)).toEqual(['nxt-agy:local', 'login', '--no-browser'])
   expect(() =>
     HostApiContracts.antigravityAccount.parseRequest({
       action: 'finish',

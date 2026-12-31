@@ -30,6 +30,8 @@ flow: quickstart
 
 ### 登录 Antigravity
 
+桌面版本地实例和官方 Docker 版都可以在设置里安装。NekroNXT 单独保存登录和会话，已在终端登录过的用户也要在这里登录。连接远程实例时，程序和账号都保存在远程实例上。
+
 1. 打开「设置 → 运行引擎 → Antigravity」，首次使用时先点「安装 Antigravity」，下载完成后点「登录 Antigravity」。也可以在智能体的「主模型」旁点「管理账号」。
 2. 点「打开 Google 授权页」，选择账号并授权。复制授权码，保留 NekroNXT 设置页。
 3. 回到设置页，粘贴授权码或授权后的完整网址，点「完成登录」。授权链接五分钟内有效。
@@ -39,9 +41,9 @@ flow: quickstart
 
 ### 安装遇到问题
 
-使用[官方 Docker 镜像](../install/docker.md#安装-antigravity)时，在设置页完成安装。下载失败时，检查服务器能否访问 Google、数据目录是否有足够空间，再点「重新安装」。
+下载失败时，检查运行实例的设备能否访问 Google、数据目录是否有足够空间，再点「重新安装」。Linux 桌面版和[官方 Docker 镜像](../install/docker.md#安装-antigravity)还需要数据目录允许执行程序，内核支持 Landlock 文件截断限制。
 
-如果你直接从源码运行服务端，请在源码根目录运行 `bash scripts/antigravity.sh prepare`，回到设置页点「刷新状态」。这种方式需要服务端能运行 Docker，容器能通过 `host.docker.internal` 访问服务端的回环端口。
+如果你直接从源码运行服务端，请在源码根目录运行 `bash scripts/antigravity.sh prepare`，回到设置页点「刷新状态」。使用旧版准备脚本安装过的实例，升级后请再执行一次，原来的账号卷可以继续用。这种方式需要服务端能运行 Docker，容器能通过 `host.docker.internal` 访问服务端的回环端口。
 
 ### 选择模型和绑定频道
 

@@ -115,7 +115,7 @@ export function AntigravitySection() {
       <PropertyGroup
         title={install ? '首次使用' : 'Google 账号'}
         description={
-          install ? '从 Google 下载到服务器，安装后登录 Google 账号。' : '使用 Antigravity 的智能体共用此账号和额度。'
+          install ? '从 Google 下载到当前实例，安装后登录 Google 账号。' : '使用 Antigravity 的智能体共用此账号和额度。'
         }
         actions={
           !auth &&
@@ -141,17 +141,25 @@ export function AntigravitySection() {
               </PropertyRow>
             ) : install ? (
               <PropertyRow
-                label={'Antigravity CLI ' + install.version}
-                description={'下载约 ' + Math.ceil(install.bytes / 1024 / 1024) + ' MiB'}
+                label={install.version ? 'Antigravity CLI ' + install.version : 'Antigravity CLI'}
+                description={
+                  install.bytes ? '下载约 ' + Math.ceil(install.bytes / 1024 / 1024) + ' MiB' : '安装时获取最新版本。'
+                }
                 layout="stacked"
               >
-                {install.failed && <Banner tone="bad">安装失败，请检查服务器的网络和可用空间后重试。</Banner>}
+                {install.failed && (
+                  <Banner tone="bad">{install.detail ?? '安装失败，请检查网络和可用空间后重试。'}</Banner>
+                )}
                 <div className={styles.actions}>
                   {install.installing ? (
                     <span role="status">
-                      {install.received >= install.bytes
-                        ? '正在校验并安装…'
-                        : '正在下载 ' + Math.floor((100 * install.received) / install.bytes) + '%'}
+                      {!install.bytes
+                        ? install.version
+                          ? '正在下载…'
+                          : '正在查询版本…'
+                        : install.received >= install.bytes
+                          ? '正在校验并安装…'
+                          : '正在下载 ' + Math.floor((100 * install.received) / install.bytes) + '%'}
                     </span>
                   ) : (
                     <Button

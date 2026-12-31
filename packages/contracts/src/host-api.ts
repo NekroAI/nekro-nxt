@@ -3850,11 +3850,12 @@ export const HostApiContracts = {
       z
         .object({
           state: z.literal('not-installed'),
-          version: NonEmptyStringSchema,
-          bytes: z.number().int().positive(),
+          version: NonEmptyStringSchema.optional(),
+          bytes: z.number().int().positive().optional(),
           received: z.number().int().nonnegative(),
           installing: z.boolean(),
           failed: z.boolean(),
+          detail: NonEmptyStringSchema.optional(),
         })
         .strict(),
       z.object({ state: z.literal('signed-out') }).strict(),

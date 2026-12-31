@@ -9,6 +9,8 @@ keywords: [桌面版, 安装包, 被拦截, 更新, 预览版]
 
 NekroNXT 桌面版（Desktop）把界面与完整运行环境放进一个安装包，日常使用不要求预装 Node.js、pnpm、Python 或 Docker。
 
+要使用 [Antigravity](../agents/create.md#登录-antigravity)，在「设置 → 运行引擎 → Antigravity」点「安装 Antigravity」。本地实例从 Google 下载适用于这台电脑的最新版程序。Windows 下该程序以当前用户的权限运行。
+
 ## 下载渠道
 
 - **稳定版（Stable）**：从[最新正式版](https://github.com/NekroAI/nekro-nxt/releases/latest)下载，固定 Tag 和安装包不会被后续版本覆盖；
