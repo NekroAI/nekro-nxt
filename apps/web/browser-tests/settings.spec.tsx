@@ -817,6 +817,7 @@ test.describe('settings space', () => {
       await expect(page.getByText('llm-pi-ai', { exact: true })).toBeHidden()
       await page.getByRole('button', { name: '诊断信息' }).click()
       await expect(page.getByText('llm-pi-ai', { exact: true })).toBeVisible()
+      await page.getByRole('button', { name: /^展开模型 example-flash-vision-preview-long/u }).click()
       await expect(page.getByRole('textbox', { name: '模型 ID' }).first()).toHaveValue(
         'example-flash-vision-preview-long',
       )
@@ -824,6 +825,7 @@ test.describe('settings space', () => {
       // A freshly added blank row waits until the user leaves it empty before complaining.
       await page.getByRole('button', { name: '添加模型' }).click()
       const blankId = page.getByRole('textbox', { name: '模型 ID' }).last()
+      await expect(blankId).toBeFocused()
       await expect(blankId).toHaveValue('')
       await expect(page.getByText('模型 ID 不能为空。')).toBeHidden()
       await blankId.focus()
@@ -868,9 +870,12 @@ test.describe('settings space', () => {
     })
     try {
       await page.getByRole('table', { name: '模型供应商' }).getByText('示例供应商甲', { exact: true }).click()
-      const table = page.getByRole('table', { name: '模型列表' })
+      const table = page.getByRole('group', { name: '模型列表' })
+      await expect(table.getByText('思考档位', { exact: true })).toHaveCount(0)
+      await table.getByRole('button', { name: /^展开模型 example-flash/u }).click()
       await expect(table.getByText('思考档位', { exact: true })).toBeVisible()
-      await expect(table.getByText('最大输出', { exact: true })).toBeHidden()
+      await expect(table.getByText('最大输出', { exact: true })).toBeVisible()
+      await table.getByRole('button', { name: /^展开模型 example-pro/u }).click()
       await expect(table.getByRole('button', { name: /example-flash-vision-preview-long的思考档位/u })).toHaveText(
         '低 · 中 · 高',
       )
@@ -927,8 +932,11 @@ test.describe('settings space', () => {
       await expect(page.getByRole('complementary', { name: '设置' })).toBeHidden()
       await page.getByRole('table', { name: '模型供应商' }).getByText('示例供应商乙', { exact: true }).click()
       await expect(page.getByRole('heading', { name: '示例供应商乙' })).toBeVisible()
-      // The model table drops its secondary column instead of clipping the id.
-      const table = page.getByRole('table', { name: '模型列表' })
+      // The summary wraps long ids and the editor gives the id its own line.
+      const table = page.getByRole('group', { name: '模型列表' })
+      const summary = table.getByRole('button', { name: /^展开模型 example-flash/u })
+      expect(await summary.evaluate((button) => button.scrollWidth <= button.clientWidth + 1)).toBe(true)
+      await summary.click()
       await expect(table.getByText('模型 ID', { exact: true })).toBeVisible()
       const id = table.getByRole('textbox', { name: '模型 ID' }).first()
       expect(await id.evaluate((input: HTMLInputElement) => input.scrollWidth <= input.clientWidth + 1)).toBe(true)
@@ -1030,6 +1038,7 @@ test.describe('settings space', () => {
       await overview.getByText('示例供应商甲', { exact: true }).click()
       await expect(page.getByRole('heading', { name: '示例供应商甲' })).toBeVisible()
       // Escape inside a field belongs to the field.
+      await page.getByRole('button', { name: /^展开模型 example-flash/u }).click()
       const id = page.getByRole('textbox', { name: '模型 ID' }).first()
       await id.focus()
       await page.keyboard.press('Escape')

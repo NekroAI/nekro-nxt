@@ -13,14 +13,16 @@
 
 .detail {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--s-6);
   min-width: 0;
+  container: provider / inline-size;
 }
 
 .fields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
   gap: var(--s-4);
   max-width: var(--reader-width);
 }
@@ -92,6 +94,28 @@
   gap: var(--s-2);
 }
 
+/* Keep controls in the form flow when the bottom navigation or keyboard takes up the available space. */
+@container provider (max-width: 760px) {
+  .actionBar {
+    position: static;
+    box-shadow: var(--sh-1);
+  }
+
+  .actionBarStart {
+    display: contents;
+  }
+
+  .actionBar button {
+    flex: 1 0 auto;
+  }
+}
+
+@media (max-height: 640px) {
+  .actionBar {
+    position: static;
+  }
+}
+
 .testPicker {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
@@ -140,35 +164,221 @@
   min-width: 0;
 }
 
-.fixedModels [role='table'] {
+.fixedModels [role='table'],
+.modelList {
   max-height: min(60dvh, 640px);
 }
 
-.fixedModels [role='cell'] {
+.fixedModels [role='cell'],
+.fieldError {
   overflow-wrap: anywhere;
 }
 
-.numberCell {
-  display: flex;
+.selectAll {
+  display: inline-flex;
   align-items: center;
   gap: var(--s-2);
-  min-width: 0;
+  min-height: var(--target);
+  color: var(--fg-2);
+  font: var(--t-label);
+  cursor: pointer;
 }
 
-.numberCell > input {
+.modelCatalog {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  box-shadow: var(--sh-1);
+  container: models / inline-size;
+}
+
+.modelList {
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  scroll-padding-block: var(--s-3);
+}
+
+.modelCard + .modelCard,
+.modelFooter {
+  border-top: 1px solid var(--line);
+}
+
+.modelHead,
+.modelFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  padding: 0 var(--s-4);
+}
+
+.modelFooter {
+  flex-wrap: wrap;
+  padding-block: var(--s-2);
+  color: var(--muted);
+  font: var(--t-note);
+}
+
+.modelEmpty {
+  margin: 0;
+  padding: var(--s-6) var(--s-4);
+  color: var(--muted);
+  font: var(--t-note);
+  text-align: center;
+}
+
+.modelToggle {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s-2);
   flex: 1;
   min-width: 0;
+  min-height: var(--row);
+  padding: var(--s-2) 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: var(--t-body);
+  text-align: left;
+  cursor: pointer;
+}
+
+.modelToggle:is(:hover, :focus-visible) .chevron {
+  color: var(--accent);
+}
+
+.modelToggle[aria-expanded='false'] {
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 300px);
+}
+
+.modelTitle {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.modelTitle > span,
+.modelSummary > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modelTitle > :first-child {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.modelSummary {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) auto;
+  gap: var(--s-3);
+  align-items: baseline;
+}
+
+.modelSummary strong {
+  color: var(--fg-2);
+  font-weight: 500;
+}
+
+.modelSummary [data-enabled='true'] {
+  color: var(--ok);
+}
+
+.modelSummary,
+.modelName,
+.numberHint {
+  color: var(--muted);
+  font: var(--t-caption);
 }
 
 .numberHint {
-  flex: none;
-  min-width: 40px;
-  color: var(--muted);
-  font: var(--t-caption);
-  text-align: right;
+  margin-inline-start: var(--s-2);
 }
 
-/* Thinking-level summary in the table: one line, truncated in narrow columns. */
+.modelFields {
+  display: grid;
+  grid-template-columns:
+    minmax(220px, 2.3fr) minmax(120px, 1.2fr) minmax(150px, 1fr) minmax(100px, 1fr) minmax(96px, 1fr)
+    auto;
+  gap: var(--s-3);
+  padding: 0 var(--s-4) var(--s-4);
+}
+
+.modelFields input {
+  min-width: 0;
+}
+
+.modelSetting {
+  display: grid;
+  grid-template-rows: auto var(--control);
+  justify-items: start;
+  align-items: center;
+  gap: var(--s-1);
+  min-width: 0;
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+@container models (max-width: 920px) {
+  .modelFields {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .modelFields > :nth-child(-n + 2) {
+    grid-column: span 2;
+  }
+}
+
+@container models (max-width: 620px) {
+  .modelToggle[aria-expanded='false'] {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: var(--s-1);
+  }
+
+  .modelSummary {
+    grid-column: 2;
+    grid-template-columns: auto minmax(0, max-content) auto;
+    justify-content: start;
+  }
+}
+
+@container models (max-width: 560px) {
+  .modelHead,
+  .modelFooter,
+  .modelFields {
+    gap: var(--s-2);
+    padding-inline: var(--s-3);
+  }
+
+  .modelFields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .modelFooter > button {
+    flex: none;
+  }
+}
+
+@container models (max-width: 340px) {
+  .modelSummary {
+    grid-column: 1 / -1;
+    gap: var(--s-2);
+  }
+
+  .numberHint {
+    display: none;
+  }
+}
+
+/* Thinking-level summary in a model card: one line, truncated in narrow columns. */
 .effortTrigger {
   justify-content: flex-start;
   max-width: 100%;
@@ -280,15 +490,6 @@
   margin: 0;
   color: var(--muted);
   font: var(--t-note);
-}
-
-.srOnly {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
 }
 
 /* —— 移除影响 —— */

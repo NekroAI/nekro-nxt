@@ -1,12 +1,14 @@
-import { Plus, Trash2 } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { ChevronRight, Plus, Trash2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
   Checkbox,
   DataTable,
+  Field,
   IconButton,
   Input,
   Popover,
+  Pressable,
   SearchField,
   Switch,
   ToggleChip,
@@ -92,21 +94,32 @@ const positiveInteger = (value: string): number | undefined | null => {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
 }
 
-/** Why the current rows cannot be saved, or undefined when they can. */
-export const modelRowsError = (rows: readonly ModelRow[]): string | undefined => {
-  if (rows.length === 0) return '请至少添加一个模型。'
-  const ids = rows.map((row) => row.id.trim())
-  if (ids.some((id) => !id)) return '模型 ID 不能为空。'
-  const duplicate = ids.find((id, index) => ids.indexOf(id) !== index)
-  if (duplicate) return `模型 ID ${duplicate} 重复。`
+interface ModelRowsIssue {
+  readonly message: string
+  readonly key?: string
+}
+
+/** Keep the row key so even an error in a collapsed or filtered model can be found again. */
+const modelRowsIssue = (rows: readonly ModelRow[]): ModelRowsIssue | undefined => {
+  if (rows.length === 0) return { message: '请至少添加一个模型。' }
+  const blank = rows.find((row) => !row.id.trim())
+  if (blank) return { message: '模型 ID 不能为空。', key: blank.key }
+  const seen = new Set<string>()
+  for (const row of rows) {
+    const id = row.id.trim()
+    if (seen.has(id)) return { message: `模型 ID ${id} 重复。`, key: row.key }
+    seen.add(id)
+  }
   const invalid = rows.find(
     (row) => positiveInteger(row.contextWindow) === null || positiveInteger(row.maxTokens) === null,
   )
-  if (invalid) return `模型 ${invalid.id.trim()} 的上下文长度和最大输出需要填写正整数。`
+  if (invalid) return { message: `模型 ${invalid.id.trim()} 的上下文长度和最大输出需要填写正整数。`, key: invalid.key }
   const thinking = rows.find(offOnly)
-  if (thinking) return `模型 ${thinking.id.trim()} 的思考档位${OFF_ONLY_ERROR}。`
+  if (thinking) return { message: `模型 ${thinking.id.trim()} 的思考档位${OFF_ONLY_ERROR}。`, key: thinking.key }
   return undefined
 }
+
+export const modelRowsError = (rows: readonly ModelRow[]): string | undefined => modelRowsIssue(rows)?.message
 
 /**
  * Submitted model entries; the image switch always states the modalities explicitly, and every chosen thinking level
@@ -210,21 +223,21 @@ export const formatTokenCount = (value: number | string | undefined): string => 
   return count.toLocaleString('zh-CN')
 }
 
-const label = (row: ModelRow): string => row.id || '新模型'
+const label = (row: ModelRow): string => row.id.trim() || '新模型'
 
 /**
  * The error worth showing right now. Rows the user has not touched yet (for example the blank row "添加模型" just
  * appended) only count once the form was submitted, so adding a row never greets the user with a complaint.
  */
-export const visibleModelRowsError = (
+export const visibleModelRowsIssue = (
   rows: readonly ModelRow[],
   touched: ReadonlySet<string>,
   options: { readonly revealAll: boolean; readonly listTouched: boolean },
-): string | undefined => {
-  if (options.revealAll) return modelRowsError(rows)
-  if (rows.length === 0) return options.listTouched ? modelRowsError(rows) : undefined
+): ModelRowsIssue | undefined => {
+  if (options.revealAll) return modelRowsIssue(rows)
+  if (rows.length === 0) return options.listTouched ? modelRowsIssue(rows) : undefined
   const relevant = rows.filter((row) => touched.has(row.key) || row.id.trim() !== '')
-  return relevant.length > 0 ? modelRowsError(relevant) : undefined
+  return relevant.length > 0 ? modelRowsIssue(relevant) : undefined
 }
 
 /** The chosen levels by name, least to most, or 未设置 when the model declares none (it then follows its catalog). */
@@ -410,8 +423,139 @@ function ModelCandidates({
   )
 }
 
+/** A collapsed card reports the draft values, including edits that have not been saved yet. */
+function ModelToggle({
+  row,
+  open,
+  onToggle,
+}: {
+  readonly row: ModelRow
+  readonly open: boolean
+  readonly onToggle: () => void
+}): ReactNode {
+  const id = label(row)
+  const name = row.name.trim() === id ? '' : row.name.trim()
+  const title = name ? `${id} · ${name}` : id
+  const count = positiveInteger(row.contextWindow)
+  const context = count === null ? '待修正' : formatTokenCount(count) || '默认'
+  const levels = thinkingLevelsSummary(row.reasoningEfforts)
+  const summaryId = `${row.key}-summary`
+  return (
+    <Pressable
+      className={styles.modelToggle}
+      aria-expanded={open}
+      aria-controls={open ? row.key : undefined}
+      aria-describedby={open ? undefined : summaryId}
+      aria-label={`${open ? '收起' : '展开'}模型 ${title}`}
+      title={title}
+      onClick={onToggle}
+    >
+      <ChevronRight size={16} aria-hidden="true" className={styles.chevron} data-open={open} />
+      <span className={styles.modelTitle}>
+        <span>{id}</span>
+        {name ? <span className={styles.modelName}>{name}</span> : null}
+      </span>
+      {!open ? (
+        <span className={styles.modelSummary} id={summaryId}>
+          <span>
+            上下文 <strong>{context}</strong>
+          </span>
+          <span title={levels}>
+            思考 <strong>{levels}</strong>
+          </span>
+          <span>
+            视觉 <strong data-enabled={row.image}>{row.image ? '开' : '关'}</strong>
+          </span>
+        </span>
+      ) : null}
+    </Pressable>
+  )
+}
+
+function ModelFields({
+  row,
+  disabled,
+  idRef,
+  onBlur,
+  onChange,
+}: {
+  readonly row: ModelRow
+  readonly disabled: boolean
+  readonly idRef: (input: HTMLInputElement | null) => void
+  readonly onBlur: () => void
+  readonly onChange: (patch: Partial<Omit<ModelRow, 'key'>>) => void
+}): ReactNode {
+  return (
+    <div className={styles.modelFields} id={row.key}>
+      <Field label="模型 ID">
+        <Input
+          ref={idRef}
+          value={row.id}
+          disabled={disabled}
+          spellCheck={false}
+          placeholder="例如 deepseek-flash"
+          onBlur={onBlur}
+          onChange={(event) => onChange({ id: event.target.value })}
+        />
+      </Field>
+      <Field label="显示名">
+        <Input
+          aria-label={`${label(row)}的显示名`}
+          value={row.name}
+          title={row.name || undefined}
+          disabled={disabled}
+          placeholder="可选"
+          onChange={(event) => onChange({ name: event.target.value })}
+        />
+      </Field>
+      <Field
+        label={
+          <>
+            上下文长度
+            <span className={styles.numberHint} aria-hidden="true">
+              {formatTokenCount(row.contextWindow)}
+            </span>
+          </>
+        }
+      >
+        <Input
+          aria-label={`${label(row)}的上下文长度`}
+          inputMode="numeric"
+          value={row.contextWindow}
+          disabled={disabled}
+          placeholder="默认"
+          onChange={(event) => onChange({ contextWindow: event.target.value })}
+        />
+      </Field>
+      <Field label="最大输出">
+        <Input
+          aria-label={`${label(row)}的最大输出`}
+          inputMode="numeric"
+          value={row.maxTokens}
+          disabled={disabled}
+          placeholder="默认"
+          onChange={(event) => onChange({ maxTokens: event.target.value })}
+        />
+      </Field>
+      <div className={styles.modelSetting}>
+        <span>思考档位</span>
+        <ThinkingLevelsCell row={row} disabled={disabled} onChange={onChange} />
+      </div>
+      <div className={styles.modelSetting}>
+        <span>视觉</span>
+        <Switch
+          label={`${label(row)}支持图片输入`}
+          checked={row.image}
+          disabled={disabled}
+          onCheckedChange={(image) => onChange({ image })}
+        />
+      </div>
+    </div>
+  )
+}
+
 /**
- * Editable model catalog of one provider.
+ * Editable model catalog. Expansion follows each row through id edits and searches, independently of bulk selection.
  * Edits and bulk deletes only take effect when the provider is saved.
  */
 export function ModelListEditor({
@@ -438,19 +582,30 @@ export function ModelListEditor({
   const [listTouched, setListTouched] = useState(false)
   const [query, setQuery] = useState('')
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set())
-  // Rows added by hand, and rows edited under the current search, stay in view even when they stop matching.
-  const [added, setAdded] = useState<ReadonlySet<string>>(() => new Set())
-  const [edited, setEdited] = useState<ReadonlySet<string>>(() => new Set())
-  const pinned = (key: string): boolean => added.has(key) || edited.has(key)
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const focusRow = useRef<string | null>(null)
+  // Keep edits, new rows and validation targets in view until the next search.
+  const [pinned, setPinned] = useState<ReadonlySet<string>>(() => new Set())
+  const reveal = (key: string): void => {
+    focusRow.current = key
+    setPinned(new Set([...pinned, key]))
+    setExpanded(new Set([...expanded, key]))
+  }
+  const toggle = (key: string): void => {
+    const next = new Set(expanded)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    setExpanded(next)
+  }
   const touch = (key: string): void => {
     if (!touched.has(key)) setTouched(new Set([...touched, key]))
   }
   const update = (key: string, patch: Partial<Omit<ModelRow, 'key'>>): void => {
     touch(key)
-    if (query && !edited.has(key)) setEdited(new Set([...edited, key]))
+    if (query && !pinned.has(key)) setPinned(new Set([...pinned, key]))
     onChange(rows.map((row) => (row.key === key ? { ...row, ...patch } : row)))
   }
-  const error = validate ? visibleModelRowsError(rows, touched, { revealAll: revealErrors, listTouched }) : undefined
+  const issue = validate ? visibleModelRowsIssue(rows, touched, { revealAll: revealErrors, listTouched }) : undefined
   const catalog = useMemo(() => modelsById(discovered), [discovered])
   const addable = useMemo(() => modelsToAdd(rows, catalog), [rows, catalog])
   const bulk = rows.length >= BULK_TOOLS_FROM
@@ -464,15 +619,14 @@ export function ModelListEditor({
     [rows],
   )
   const matches = query
-    ? ordered.filter((row) => pinned(row.key) || matchesModelQuery(query, row.id, row.name))
+    ? ordered.filter((row) => pinned.has(row.key) || matchesModelQuery(query, row.id, row.name))
     : ordered
-  const shown = matches.filter((row, index) => index < SHOWN_MATCHES || pinned(row.key))
+  const shown = matches.filter((row, index) => index < SHOWN_MATCHES || pinned.has(row.key))
   const selected = rows.filter((row) => chosen.has(row.key))
   const matchesSelected = matches.filter((row) => chosen.has(row.key)).length
   const search = (next: string): void => {
     setQuery(next)
-    setEdited(new Set())
-    setAdded(new Set())
+    setPinned(new Set())
   }
   const select = (keys: readonly string[], on: boolean): void => {
     const next = new Set(chosen)
@@ -488,151 +642,28 @@ export function ModelListEditor({
     onChange(rows.filter((row) => !chosen.has(row.key)))
     toast(`已删除 ${selected.length} 个模型，保存后生效。`, { group: 'llm-model-remove' })
   }
-  const selectColumn: Column<ModelRow> = {
-    key: 'select',
-    header: (
-      <Checkbox
-        label="选择全部匹配的模型"
-        checked={matches.length > 0 && matchesSelected === matches.length}
-        mixed={matchesSelected > 0 && matchesSelected < matches.length}
-        disabled={disabled || matches.length === 0}
-        onChange={(on) =>
-          select(
-            matches.map((row) => row.key),
-            on,
-          )
-        }
-      />
-    ),
-    width: '32px',
-    align: 'center',
-    render: (row) => (
-      <Checkbox
-        label={`选择模型 ${label(row)}`}
-        checked={chosen.has(row.key)}
-        disabled={disabled}
-        onChange={(on) => select([row.key], on)}
-      />
-    ),
-  }
-  const columns: readonly Column<ModelRow>[] = [
-    ...(bulk ? [selectColumn] : []),
-    {
-      key: 'id',
-      header: '模型 ID',
-      width: 'minmax(150px, 2.2fr)',
-      render: (row) => (
-        <Input
-          aria-label="模型 ID"
-          value={row.id}
-          disabled={disabled}
-          spellCheck={false}
-          placeholder="例如 deepseek-flash"
-          onBlur={() => touch(row.key)}
-          onChange={(event) => update(row.key, { id: event.target.value })}
-        />
-      ),
-    },
-    {
-      key: 'name',
-      header: '显示名',
-      width: 'minmax(88px, 1fr)',
-      priority: 2,
-      render: (row) => (
-        <Input
-          aria-label={`${label(row)}的显示名`}
-          value={row.name}
-          title={row.name || undefined}
-          disabled={disabled}
-          placeholder="可选"
-          onChange={(event) => update(row.key, { name: event.target.value })}
-        />
-      ),
-    },
-    {
-      key: 'context',
-      header: '上下文长度',
-      width: 'minmax(140px, 0.9fr)',
-      render: (row) => (
-        <span className={styles.numberCell}>
-          <Input
-            aria-label={`${label(row)}的上下文长度`}
-            inputMode="numeric"
-            value={row.contextWindow}
-            disabled={disabled}
-            placeholder="默认"
-            onChange={(event) => update(row.key, { contextWindow: event.target.value })}
-          />
-          <span className={styles.numberHint} aria-hidden="true">
-            {formatTokenCount(row.contextWindow)}
-          </span>
-        </span>
-      ),
-    },
-    {
-      key: 'output',
-      header: '最大输出',
-      width: 'minmax(72px, 0.6fr)',
-      priority: 3,
-      render: (row) => (
-        <Input
-          aria-label={`${label(row)}的最大输出`}
-          inputMode="numeric"
-          value={row.maxTokens}
-          disabled={disabled}
-          placeholder="默认"
-          onChange={(event) => update(row.key, { maxTokens: event.target.value })}
-        />
-      ),
-    },
-    {
-      key: 'thinking',
-      header: '思考档位',
-      width: 'minmax(72px, 0.5fr)',
-      priority: 2,
-      render: (row) => (
-        <ThinkingLevelsCell row={row} disabled={disabled} onChange={(patch) => update(row.key, patch)} />
-      ),
-    },
-    {
-      key: 'image',
-      header: '视觉',
-      width: '48px',
-      align: 'center',
-      render: (row) => (
-        <Switch
-          label={`${label(row)}支持图片输入`}
-          checked={row.image}
-          disabled={disabled}
-          onCheckedChange={(image) => update(row.key, { image })}
-        />
-      ),
-    },
-    {
-      key: 'remove',
-      header: <span className={styles.srOnly}>操作</span>,
-      width: '32px',
-      align: 'end',
-      render: (row) => (
-        <IconButton
-          label={`删除模型 ${label(row)}`}
-          size="small"
-          disabled={disabled}
-          onClick={() => {
-            setListTouched(true)
-            onChange(rows.filter((candidate) => candidate.key !== row.key))
-          }}
-        >
-          <Trash2 size={14} aria-hidden="true" />
-        </IconButton>
-      ),
-    },
-  ]
   return (
     <div className={styles.modelEditor}>
       {rows.length > 1 || query || selected.length ? (
         <div className={styles.listTools}>
           <SearchField value={query} onChange={search} label="搜索模型列表" placeholder="搜索模型 ID 或名称" />
+          {bulk ? (
+            <label className={styles.selectAll}>
+              <Checkbox
+                label="选择全部匹配的模型"
+                checked={matches.length > 0 && matchesSelected === matches.length}
+                mixed={matchesSelected > 0 && matchesSelected < matches.length}
+                disabled={disabled || matches.length === 0}
+                onChange={(on) =>
+                  select(
+                    matches.map((row) => row.key),
+                    on,
+                  )
+                }
+              />
+              全选匹配项
+            </label>
+          ) : null}
           {selected.length > 0 ? (
             <div className={styles.listActions}>
               <span className={styles.muted}>已选 {selected.length} 个</span>
@@ -652,35 +683,85 @@ export function ModelListEditor({
           ) : null}
         </div>
       ) : null}
-      <DataTable
-        label="模型列表"
-        columns={columns}
-        rows={shown}
-        rowKey={(row) => row.key}
-        empty={rows.length === 0 ? '还没有模型' : '没有匹配的模型'}
-        footer={
-          <>
-            <span>{query ? `匹配 ${matches.length} 个，共 ${rows.length} 个模型` : `${rows.length} 个模型`}</span>
-            <Button
-              size="small"
-              icon={<Plus size={14} aria-hidden="true" />}
-              disabled={disabled}
-              onClick={() => {
-                const row = emptyModelRow()
-                setAdded(new Set([...added, row.key]))
-                onChange([...rows, row])
-              }}
-            >
-              添加模型
-            </Button>
-          </>
-        }
-      />
+      <div className={styles.modelCatalog} role="group" aria-label="模型列表">
+        {shown.length > 0 ? (
+          <ul className={styles.modelList}>
+            {shown.map((row) => {
+              const open = expanded.has(row.key)
+              return (
+                <li key={row.key} className={styles.modelCard}>
+                  <div className={styles.modelHead}>
+                    {bulk ? (
+                      <Checkbox
+                        label={`选择模型 ${label(row)}`}
+                        checked={chosen.has(row.key)}
+                        disabled={disabled}
+                        onChange={(on) => select([row.key], on)}
+                      />
+                    ) : null}
+                    <ModelToggle row={row} open={open} onToggle={() => toggle(row.key)} />
+                    <IconButton
+                      label={`删除模型 ${label(row)}`}
+                      size="small"
+                      disabled={disabled}
+                      onClick={() => {
+                        setListTouched(true)
+                        onChange(rows.filter((candidate) => candidate.key !== row.key))
+                      }}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </IconButton>
+                  </div>
+                  {open ? (
+                    <ModelFields
+                      row={row}
+                      disabled={disabled}
+                      idRef={(input) => {
+                        if (input && focusRow.current === row.key) {
+                          focusRow.current = null
+                          input.focus({ preventScroll: true })
+                          input.scrollIntoView({ block: 'center' })
+                        }
+                      }}
+                      onBlur={() => touch(row.key)}
+                      onChange={(patch) => update(row.key, patch)}
+                    />
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
+        ) : (
+          <p className={styles.modelEmpty}>{rows.length === 0 ? '还没有模型' : '没有匹配的模型'}</p>
+        )}
+        <div className={styles.modelFooter}>
+          <span>{query ? `匹配 ${matches.length} 个，共 ${rows.length} 个模型` : `${rows.length} 个模型`}</span>
+          <Button
+            size="small"
+            icon={<Plus size={14} aria-hidden="true" />}
+            disabled={disabled}
+            onClick={() => {
+              const row = emptyModelRow()
+              reveal(row.key)
+              onChange([...rows, row])
+            }}
+          >
+            添加模型
+          </Button>
+        </div>
+      </div>
       {matches.length > shown.length ? <p className={styles.muted}>{NARROW_HINT}</p> : null}
-      {error ? (
-        <p className={styles.fieldError} role="alert">
-          {error}
-        </p>
+      {issue ? (
+        <div className={styles.listActions}>
+          <p className={styles.fieldError} role="alert">
+            {issue.message}
+          </p>
+          {issue.key ? (
+            <Button size="small" variant="ghost" onClick={() => reveal(issue.key!)}>
+              定位模型
+            </Button>
+          ) : null}
+        </div>
       ) : null}
       {addable.length > 0 ? (
         <ModelCandidates

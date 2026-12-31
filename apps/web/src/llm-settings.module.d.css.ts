@@ -25,15 +25,26 @@ declare const styles: {
   readonly listActions: string
   readonly listTools: string
   readonly loading: string
+  readonly modelCard: string
+  readonly modelCatalog: string
   readonly modelEditor: string
+  readonly modelEmpty: string
+  readonly modelFields: string
+  readonly modelFooter: string
+  readonly modelHead: string
+  readonly modelList: string
+  readonly modelName: string
+  readonly modelSetting: string
+  readonly modelSummary: string
+  readonly modelTitle: string
+  readonly modelToggle: string
   readonly muted: string
-  readonly numberCell: string
   readonly numberHint: string
   readonly referenceList: string
   readonly removal: string
   readonly removalBlock: string
   readonly removalTitle: string
-  readonly srOnly: string
+  readonly selectAll: string
   readonly status: string
   readonly tag: string
   readonly testOptions: string

@@ -11,7 +11,7 @@ import {
   modelsById,
   modelsToAdd,
   thinkingLevelsSummary,
-  visibleModelRowsError,
+  visibleModelRowsIssue,
 } from '../src/llm-model-editor.js'
 
 describe('model list editor', () => {
@@ -49,12 +49,23 @@ describe('model list editor', () => {
     const listed = modelRowFromModel({ id: 'listed' })
     const blank = emptyModelRow()
     const quiet = { revealAll: false, listTouched: false }
-    expect(visibleModelRowsError([listed, blank], new Set(), quiet)).toBeUndefined()
-    expect(visibleModelRowsError([], new Set(), quiet)).toBeUndefined()
-    expect(visibleModelRowsError([listed, blank], new Set([blank.key]), quiet)).toBe('模型 ID 不能为空。')
-    expect(visibleModelRowsError([listed, blank], new Set(), { ...quiet, revealAll: true })).toBe('模型 ID 不能为空。')
-    expect(visibleModelRowsError([], new Set(), { ...quiet, listTouched: true })).toBe('请至少添加一个模型。')
-    expect(visibleModelRowsError([listed, { ...listed, key: 'other' }], new Set(), quiet)).toBe('模型 ID listed 重复。')
+    expect(visibleModelRowsIssue([listed, blank], new Set(), quiet)).toBeUndefined()
+    expect(visibleModelRowsIssue([], new Set(), quiet)).toBeUndefined()
+    expect(visibleModelRowsIssue([listed, blank], new Set([blank.key]), quiet)).toEqual({
+      message: '模型 ID 不能为空。',
+      key: blank.key,
+    })
+    expect(visibleModelRowsIssue([listed, blank], new Set(), { ...quiet, revealAll: true })).toEqual({
+      message: '模型 ID 不能为空。',
+      key: blank.key,
+    })
+    expect(visibleModelRowsIssue([], new Set(), { ...quiet, listTouched: true })).toEqual({
+      message: '请至少添加一个模型。',
+    })
+    expect(visibleModelRowsIssue([listed, { ...listed, key: 'other' }], new Set(), quiet)).toEqual({
+      message: '模型 ID listed 重复。',
+      key: 'other',
+    })
   })
 
   it('offers only discovered models that are not already listed', () => {
