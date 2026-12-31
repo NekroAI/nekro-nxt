@@ -18,6 +18,8 @@ declare const styles: {
   readonly cardIndex: string
   readonly cardState: string
   readonly chan: string
+  readonly channelId: string
+  readonly channelMeta: string
   readonly channelTree: string
   readonly chevron: string
   readonly commandContent: string

@@ -1954,6 +1954,54 @@ button.step:hover {
   font: var(--t-note);
 }
 
+.channelMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.channelId {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-1);
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-1);
+  background: transparent;
+  color: var(--muted);
+  font: var(--t-caption);
+  text-align: left;
+  cursor: pointer;
+}
+
+.channelId::after {
+  position: absolute;
+  inset: min(0px, calc((100% - var(--target)) / 2)) 0;
+  content: '';
+}
+
+.channelId code {
+  position: relative;
+  z-index: 1;
+  color: var(--fg-2);
+  font: var(--t-mono);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.channelId:is(:hover, :focus-visible),
+.channelId:is(:hover, :focus-visible) code {
+  color: var(--accent);
+}
+
 .expand {
   display: grid;
   width: var(--control);

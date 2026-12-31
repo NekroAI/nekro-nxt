@@ -925,7 +925,9 @@ test('long history stays above a growing multiline composer and an empty channel
   expect(failures, failures.join('\n')).toEqual([])
 })
 
-test('group conversations keep sender and mention semantics without exposing internal identities', async ({ page }) => {
+test('group conversations show only the copyable channel id and keep sender and mention semantics', async ({
+  page,
+}) => {
   const failures = installRuntimeFailureGate(page)
   await installProductRoutes(page)
   await page.goto(`/channels/${externalChannelId}`)
@@ -934,7 +936,10 @@ test('group conversations keep sender and mention semantics without exposing int
   await expect(log).toContainText('成员乙')
   await expect(log).toContainText('一起复核。')
   await expect(log.getByRole('img', { name: '讨论截图' })).toBeVisible()
-  const text = await page.locator('body').innerText()
+  const channelId = page.getByRole('button', { name: '复制频道 ID' })
+  await expect(channelId.locator('code')).toHaveText(externalChannelId)
+  // Only the inspector may display this id. Duplicates and all other internal identities stay hidden.
+  const text = (await page.locator('body').innerText()).replace(externalChannelId, '')
   for (const prefix of ['mbr_', 'pid_', 'chn_', 'con_', 'agt_', 'evt_']) expect(text).not.toContain(prefix)
   expect(failures, failures.join('\n')).toEqual([])
 })

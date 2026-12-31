@@ -1,7 +1,7 @@
 import { CommandsSection } from '../settings/commands-section.js'
 import { useGo } from '../model/nav.js'
 import { PanelSlot } from '../../extension-ui/index.js'
-import { ArrowUpRight, ChevronRight, Trash2 } from 'lucide-react'
+import { ArrowUpRight, ChevronRight, Copy, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { promptDocumentPlainText } from '@nekro-nxt/contracts'
 
@@ -15,6 +15,7 @@ import {
 import {
   Button,
   ConfirmDialog,
+  copyText,
   DangerZone,
   DetailPane,
   Diagnostics,
@@ -237,11 +238,28 @@ export function ChannelInspector({
               </Button>
             </span>
           ) : null}
-          <span className={styles.paneMeta}>
-            {channel.kind === 'internal'
-              ? kindLabel.internal
-              : `${kindLabel[channel.kind]} · ${connection ? connectionDisplayName(connection) : channel.connectionName}`}
-          </span>
+          <div className={styles.channelMeta}>
+            <span className={styles.paneMeta}>
+              {channel.kind === 'internal'
+                ? kindLabel.internal
+                : `${kindLabel[channel.kind]} · ${connection ? connectionDisplayName(connection) : channel.connectionName}`}
+            </span>
+            <Pressable
+              className={styles.channelId}
+              aria-label="复制频道 ID"
+              aria-description={channel.id}
+              title={channel.id}
+              onClick={() =>
+                void copyText(channel.id).then((done) =>
+                  done ? toast('频道 ID 已复制') : toast('复制失败，请选择频道 ID 后复制。', { tone: 'bad' }),
+                )
+              }
+            >
+              <span>频道 ID</span>
+              <code>{channel.id}</code>
+              <Copy size={14} aria-hidden="true" />
+            </Pressable>
+          </div>
         </div>
       }
     >
@@ -536,7 +554,6 @@ export function ChannelInspector({
 
       <Diagnostics
         items={[
-          { label: '频道 ID', value: channel.id },
           { label: '连接 ID', value: channel.connectionId },
           ...(runtime?.episodeId ? [{ label: '会话 ID', value: runtime.episodeId }] : []),
         ]}
