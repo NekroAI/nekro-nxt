@@ -3,7 +3,7 @@ import { SubscriptionAccounts } from './subscription-accounts.js'
 import { useProductRuntime } from './product-runtime.js'
 import { StaleHostReadError, callHostApi } from './host-api-client.js'
 import { ChevronRight, RefreshCw, Trash2 } from 'lucide-react'
-import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { HostApiContracts, type HostApiResponse } from '@nekro-nxt/contracts'
 import { providerDisplayName } from './provider-labels.js'
 import { PROVIDER_PRESETS, presetByKey, presetForBaseURL } from './provider-presets.js'
@@ -266,9 +266,18 @@ export function ModelProviderDetail({
   const [advancedOpen, setAdvancedOpen] = useState(customMode && preset === undefined)
   const [discovered, setDiscovered] = useState<readonly DiscoveredModelView[]>([])
   const [pending, setPending] = useState<'save' | 'discover' | 'test' | null>(null)
+  const [testFailure, setTestFailure] = useState('')
+  const testProblem = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (testFailure) testProblem.current?.scrollIntoView({ block: 'center' })
+  }, [testFailure])
   const [submitted, setSubmitted] = useState(false)
   const [credentialMode, setCredentialMode] = useState<'api-key' | 'subscription'>('api-key')
   const [switchingToSubscription, setSwitchingToSubscription] = useState(false)
+  // A failed probe still describes the current settings while the user searches the catalog.
+  useEffect(() => {
+    setTestFailure('')
+  }, [api, apiKey, baseURL, credentialMode, rows, picked])
   const advancedId = useId()
   const subscription = selected?.subscription
   // Whether extensions may call this provider's models is kept with the credentials; only saved providers have it.
@@ -291,6 +300,12 @@ export function ModelProviderDetail({
   const savedRows = pickedAdd?.rows ?? rows
   const submitsModels = customEditor || modelsDirty || (pickedAdd?.added ?? 0) > 0
   const catalogRoute = !customEditor && selected?.settingsNs === 'llm-pi-ai'
+  const deepSeekRoute = selected?.settingsNs === 'llm-deepseek'
+  const address = baseURL.trim()
+    ? { baseURL: baseURL.trim() }
+    : !customEditor && selected?.baseURL
+      ? { baseURL: null }
+      : {}
   const restorable = !customMode && selected?.declared === false && selected.modelsCustomized
   const modelsError = modelsEditable && submitsModels ? modelRowsError(savedRows) : undefined
   const submittedModels = modelPayload(savedRows)
@@ -303,6 +318,7 @@ export function ModelProviderDetail({
   const selectedKey = selected ? `${selected.provider}:${selected.settingsRevision}` : requested
   useEffect(() => {
     setSubmitted(false)
+    setTestFailure('')
     setDiscovered([])
     setApiKey('')
     setModelsDirty(false)
@@ -402,8 +418,8 @@ export function ModelProviderDetail({
         { provider: providerId },
         {
           expectedRevision: revision,
-          ...(apiKey ? { apiKey } : {}),
-          ...(baseURL.trim() ? { baseURL: baseURL.trim() } : {}),
+          ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+          ...address,
           ...(customEditor ? { displayName: displayName.trim() } : {}),
           ...(api && (customEditor || catalogRoute) ? { api } : {}),
           ...(submitsModels ? { models: submittedModels } : {}),
@@ -469,6 +485,7 @@ export function ModelProviderDetail({
   const testConnection = async (model: (typeof testModels)[number]): Promise<void> => {
     if (!providerId || pending) return
     setPending('test')
+    setTestFailure('')
     try {
       await callHostApi(
         HostApiContracts.llmTestProvider,
@@ -478,17 +495,14 @@ export function ModelProviderDetail({
           model: model.id,
           settingsNs: selected?.settingsNs ?? 'llm-pi-ai',
           ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
-          ...(baseURL.trim() ? { baseURL: baseURL.trim() } : {}),
+          ...address,
           ...(api ? { api } : {}),
           models: testModels.map((model) => ({ ...model })),
         },
       )
       toast(`测试通过，可以使用 ${modelName(model)}。`, { group: `llm-provider-test:${providerId}` })
     } catch (cause) {
-      toast(`${modelName(model)} 测试失败：${failure(cause)}`, {
-        tone: 'bad',
-        group: `llm-provider-test:${providerId}`,
-      })
+      setTestFailure(`${modelName(model)} 测试失败：${failure(cause)}`)
     } finally {
       setPending(null)
     }
@@ -673,13 +687,19 @@ export function ModelProviderDetail({
             <div className={styles.fields}>
               <Field
                 label="API 地址"
-                hint={!customEditor ? '留空使用供应商默认地址。' : undefined}
+                hint={
+                  deepSeekRoute
+                    ? '使用官方服务时留空。中转服务需要支持 Anthropic Messages。'
+                    : !customEditor
+                      ? '留空使用供应商默认地址。'
+                      : undefined
+                }
                 error={baseUrlError}
               >
                 <Input
                   value={baseURL}
                   spellCheck={false}
-                  placeholder="https://…/v1"
+                  placeholder={deepSeekRoute ? 'https://api.deepseek.com/anthropic' : 'https://…/v1'}
                   onChange={(event) => setBaseURL(event.target.value)}
                 />
               </Field>
@@ -735,6 +755,11 @@ export function ModelProviderDetail({
         </div>
       ) : null}
 
+      {testFailure && (
+        <div className={styles.connectionError} ref={testProblem}>
+          <Banner tone="bad">{testFailure}</Banner>
+        </div>
+      )}
       <div className={styles.actionBar}>
         <div className={styles.actionBarStart}>
           {discoverable ? (

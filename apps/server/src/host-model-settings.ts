@@ -174,7 +174,7 @@ export interface SaveLlmProviderInput {
   readonly expectedRevision: number
   readonly apiKey?: string
   readonly displayName?: string
-  readonly baseURL?: string
+  readonly baseURL?: string | null
   readonly api?: string
   readonly models?: readonly {
     readonly id: string
@@ -202,12 +202,24 @@ export interface TestLlmProviderInput {
   readonly model: string
   readonly settingsNs?: string
   readonly apiKey?: string
-  readonly baseURL?: string
+  readonly baseURL?: string | null
   readonly api?: string
   readonly models?: SaveLlmProviderInput['models']
 }
 
 const DRAFT_LLM_CREDENTIAL_REF = 'NEKRO_NXT_DRAFT_API_KEY'
+
+// The built-in adapter appends /v1/messages. Only translate known paths on the official HTTPS origin.
+const deepSeekMessagesBase = (value: string): string => {
+  const url = new URL(value)
+  if (url.origin !== 'https://api.deepseek.com' || url.username || url.password || url.search || url.hash) return value
+  const path = url.pathname.replace(/\/+$/u, '')
+  return ['', '/v1', '/chat/completions', '/v1/chat/completions', '/v1/messages', '/anthropic/v1/messages'].includes(
+    path,
+  )
+    ? 'https://api.deepseek.com/anthropic'
+    : value
+}
 
 class DraftLlmCredentialProvider extends CredentialProvider {
   readonly apiKey: string | undefined
@@ -749,7 +761,9 @@ export class HostModelSettings {
       typeof current?.apiKeyEnv === 'string' ? current.apiKeyEnv : credentialReferenceForProvider(input.provider)
     const fields: Record<string, unknown> = {}
     if (input.displayName !== undefined) fields['displayName'] = input.displayName
-    if (input.baseURL !== undefined) fields['baseURL'] = input.baseURL
+    if (typeof input.baseURL === 'string') {
+      fields['baseURL'] = settingsNs === 'llm-deepseek' ? deepSeekMessagesBase(input.baseURL) : input.baseURL
+    }
     if (input.api !== undefined) fields['api'] = input.api
     if (input.models !== undefined) {
       fields['models'] = this.#modelEntries(
@@ -769,6 +783,12 @@ export class HostModelSettings {
       current === undefined
         ? [{ op: 'set', path: settingsPath, value: fields }]
         : Object.entries(fields).map(([key, value]) => ({ op: 'set' as const, path: [...settingsPath, key], value }))
+    if (input.baseURL === null) {
+      if (entry?.declared) throw new Error('请填写自定义供应商的 API 地址。')
+      if (readObjectPath(descriptor.user, settingsPath)?.['baseURL'] !== undefined) {
+        ops.push({ op: 'unset', path: [...settingsPath, 'baseURL'] })
+      }
+    }
     if (ops.length === 0 && current === undefined) ops.push({ op: 'set', path: settingsPath, value: {} })
     // DSH refuses catalog overrides beside an explicit model list; the list now carries every customization.
     if (input.models !== undefined && current?.modelOverrides !== undefined) {
@@ -916,10 +936,18 @@ export class HostModelSettings {
     const settingsPath = directoryEntry?.settingsPath ?? ['providers', input.provider]
     const rawCurrent = readObjectPath(descriptor.value, settingsPath)
     const current = rawCurrent === undefined ? {} : LlmProviderProfileSchema.parse(rawCurrent)
+    if (input.baseURL === null && (!directoryEntry || directoryEntry.declared)) {
+      throw new Error('请填写自定义供应商的 API 地址。')
+    }
+    const draftAddress =
+      input.baseURL === null
+        ? stringField(readObjectPath(descriptor.base, settingsPath)?.['baseURL'])
+        : (input.baseURL ?? stringField(current.baseURL))
     if (settingsNs === 'llm-deepseek' && directoryEntry !== undefined) {
       // The adapter owns the whole namespace, so the draft replaces fields of that one profile.
       const draft: Record<string, unknown> = { ...rawCurrent }
-      if (input.baseURL !== undefined) draft['baseURL'] = input.baseURL
+      if (draftAddress === undefined) delete draft['baseURL']
+      else draft['baseURL'] = deepSeekMessagesBase(draftAddress)
       if (input.models !== undefined) {
         draft['models'] = this.#modelEntries(
           settingsNs,
@@ -957,7 +985,8 @@ export class HostModelSettings {
       return { provider: input.provider, model: input.model }
     }
     const profile: Record<string, unknown> = { ...current }
-    if (input.baseURL !== undefined) profile['baseURL'] = input.baseURL
+    if (draftAddress === undefined) delete profile['baseURL']
+    else profile['baseURL'] = draftAddress
     if (input.api !== undefined) profile['api'] = input.api
     if (input.models !== undefined) {
       profile['models'] = input.models.map(({ inputModalities, ...model }) => ({
@@ -1099,6 +1128,11 @@ export class HostModelSettings {
         if (code === 'AUTH' || code === 'MISSING_CREDENTIAL') throw new Error('认证失败，请更新 API 密钥。')
         if (code === 'QUOTA') throw new Error('供应商额度不足或订阅限制。')
         if (code === 'RATE_LIMIT') throw new Error('供应商限流，请稍后再试。')
+        if (provider === 'deepseek-official' && code === 'HTTP_404') {
+          throw new Error(
+            'DeepSeek 找不到消息接口或模型。请核对模型 ID。使用官方服务时，将高级设置中的 API 地址留空。中转服务需要支持 Anthropic Messages。',
+          )
+        }
         throw new Error(`模型请求失败（${code}）：${chunk.reason.failure.message}`)
       }
     }

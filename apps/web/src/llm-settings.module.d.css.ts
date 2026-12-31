@@ -8,6 +8,7 @@ declare const styles: {
   readonly chipList: string
   readonly compactActions: string
   readonly compactForm: string
+  readonly connectionError: string
   readonly dangerRow: string
   readonly detail: string
   readonly disclosureToggle: string
