@@ -105,7 +105,7 @@ test('a failed model refresh clears previous candidates and can be retried', asy
   expect(failures).toEqual([])
 })
 
-const relayModels = ['chat', 'vision', 'code'].flatMap((family) =>
+const relayModels = ['vision', 'code', 'chat'].flatMap((family) =>
   Array.from({ length: 500 }, (_, index) => ({
     id: `relay-${family}-${String(index).padStart(4, '0')}`,
     ...(family === 'vision' ? { inputModalities: ['text', 'image'] } : {}),
@@ -173,6 +173,7 @@ test('discovered models wait to be picked, and a long list can be searched and p
   await expect(table).toContainText('还没有模型')
   const candidates = page.getByRole('group', { name: '可加入的模型' })
   await expect(candidates.getByRole('button')).toHaveCount(200)
+  await expect(candidates.getByRole('button').first()).toHaveText('relay-chat-0000')
   await expect(page.getByText('只显示前 200 个，输入关键词缩小范围。')).toBeVisible()
   await expect(page.getByRole('button', { name: '全部加入（1500）' })).toBeEnabled()
   await expect(page.getByRole('button', { name: '加入所选（0）' })).toBeDisabled()
@@ -193,18 +194,40 @@ test('discovered models wait to be picked, and a long list can be searched and p
   await expect(table.getByRole('textbox', { name: '模型 ID' })).toHaveCount(2)
   await expect(page.getByText('供应商提供、尚未加入的模型（1498）')).toBeVisible()
 
+  const listSearch = page.getByRole('searchbox', { name: '搜索模型列表' })
+  await listSearch.fill('VISION 15')
+  await listSearch.press('Enter')
+  await expect(table.getByRole('textbox', { name: '模型 ID' })).toHaveCount(1)
+  expect(saved).toHaveLength(0)
+  await listSearch.fill('')
   await search.fill('code-04')
   await page.getByRole('button', { name: '全部加入（100）' }).click()
   await expect(page.getByText('已加入 100 个模型，保存后生效。')).toBeVisible()
   await expect(page.getByText('供应商提供、尚未加入的模型（1398）')).toBeVisible()
   await expect(page.getByText('102 个模型', { exact: true })).toBeVisible()
 
+  await expect(table.getByRole('textbox', { name: '模型 ID', exact: true }).first()).toHaveValue('relay-code-0400')
+  const tests: unknown[] = []
+  await page.route('**/api/llm/test-provider', async (route) => {
+    tests.push(route.request().postDataJSON())
+    await route.fulfill({ json: { provider: 'synthetic-relay', model: 'relay-vision-0015' } })
+  })
+  await page.getByRole('button', { name: '测试连接' }).click()
+  const picker = page.getByRole('dialog', { name: '用哪个模型测试' })
+  await expect(picker.getByRole('button').first()).toHaveText('relay-code-0400')
+  await picker.getByRole('searchbox', { name: '搜索测试模型' }).fill('VISION 15')
+  await expect(picker.getByRole('button', { name: 'relay-vision-0015', exact: true })).toBeVisible()
+  await picker.getByRole('button', { name: 'relay-vision-0015', exact: true }).click()
+  await expect(page.getByText(/测试通过，可以使用 relay-vision-0015/u)).toBeVisible()
+  expect(tests).toHaveLength(1)
+  expect(tests[0]).toMatchObject({ provider: 'synthetic-relay', model: 'relay-vision-0015' })
   await page.getByRole('searchbox', { name: '搜索模型列表' }).fill('code-045')
   await expect(page.getByText('匹配 10 个，共 102 个模型', { exact: true })).toBeVisible()
   await expect(table.getByRole('textbox', { name: '模型 ID' })).toHaveCount(10)
   await table.getByRole('checkbox', { name: '选择全部匹配的模型' }).check()
   await table.getByRole('checkbox', { name: '选择模型 relay-code-0451' }).uncheck()
   await expect(page.getByText('已选 9 个')).toBeVisible()
+  await expect(page.getByText(/测试通过，可以使用 relay-vision-0015/u)).toBeHidden({ timeout: 10000 })
   await page.screenshot({ path: '.local/model-list-bulk-1440.png', animations: 'disabled' })
   await page.setViewportSize({ width: 375, height: 812 })
   await page.getByRole('searchbox', { name: '搜索模型列表' }).scrollIntoViewIfNeeded()

@@ -8,12 +8,18 @@ import {
   modelPayload,
   modelRowFromModel,
   modelRowsError,
+  modelsById,
   modelsToAdd,
   thinkingLevelsSummary,
   visibleModelRowsError,
 } from '../src/llm-model-editor.js'
 
 describe('model list editor', () => {
+  it('orders display copies by id without changing the stored model order', () => {
+    const models = [{ id: 'zeta-1' }, { id: 'alpha-10' }, { id: 'Alpha-2' }, { id: 'beta' }]
+    expect(modelsById(models).map((model) => model.id)).toEqual(['Alpha-2', 'alpha-10', 'beta', 'zeta-1'])
+    expect(models[0]?.id).toBe('zeta-1')
+  })
   it('round-trips a vision model and states text-only models explicitly', () => {
     const vision = modelRowFromModel({
       id: 'synthetic-flash',

@@ -92,11 +92,60 @@
   gap: var(--s-2);
 }
 
+.testPicker {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--s-2);
+  padding: var(--s-2);
+  min-width: 0;
+  max-height: min(420px, var(--radix-popover-content-available-height));
+}
+
+.testOptions {
+  display: grid;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.testOptions button {
+  display: grid;
+  gap: var(--s-1);
+  padding: var(--s-2) var(--s-3);
+  border: 0;
+  border-radius: var(--r-1);
+  background: transparent;
+  color: var(--fg);
+  font: var(--t-body);
+  cursor: pointer;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.testOptions button:is(:hover, :focus-visible) {
+  background: var(--hover);
+}
+
+.testOptions button span {
+  color: var(--muted);
+  font: var(--t-caption);
+}
+
 /* —— 模型表 —— */
+.fixedModels,
 .modelEditor {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s-3);
   min-width: 0;
+}
+
+.fixedModels [role='table'] {
+  max-height: min(60dvh, 640px);
+}
+
+.fixedModels [role='cell'] {
+  overflow-wrap: anywhere;
 }
 
 .numberCell {
@@ -158,6 +207,7 @@
 
 .discovered {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s-2);
   padding: var(--s-3) var(--s-4);
   border: 1px dashed var(--line-2);
@@ -177,6 +227,16 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--s-1);
+  max-height: min(48dvh, 480px);
+  overflow: auto;
+}
+
+.chipList button {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--control);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Search box with the actions on the current matches or selection beside it; wraps below it on narrow widths. */

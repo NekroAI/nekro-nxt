@@ -12,10 +12,14 @@ import { relativeTime } from './app/channels/timeline-model.js'
 import {
   ModelListEditor,
   ModelListView,
+  BULK_TOOLS_FROM,
+  SHOWN_MATCHES,
   appendModels,
+  matchesModelQuery,
   modelPayload,
   modelRowFromModel,
   modelRowsError,
+  modelsById,
   modelsToAdd,
   enrichRows,
   type EditableModel,
@@ -35,6 +39,8 @@ import {
   Input,
   Menu,
   ObjectHeader,
+  Popover,
+  SearchField,
   Segmented,
   Pressable,
   PropertyGroup,
@@ -59,6 +65,82 @@ const CATALOG_PROTOCOL = '__catalog__'
 export const CUSTOM_PROVIDER = '__custom__'
 
 const failure = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause))
+
+type TestModel = Pick<EditableModel, 'id' | 'name'>
+const modelName = (model: TestModel): string => model.name || model.id
+
+function TestModelPicker({
+  models,
+  disabled,
+  busy,
+  onTest,
+}: {
+  readonly models: readonly TestModel[]
+  readonly disabled: boolean
+  readonly busy: boolean
+  readonly onTest: (model: TestModel) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const ordered = useMemo(() => modelsById(models), [models])
+  const trigger = (
+    <Button busy={busy} disabled={disabled}>
+      测试连接
+    </Button>
+  )
+  if (ordered.length < BULK_TOOLS_FROM) {
+    return (
+      <Menu
+        align="start"
+        trigger={trigger}
+        items={[
+          { heading: '用哪个模型测试' },
+          ...ordered.map((model) => ({
+            key: model.id,
+            label: modelName(model),
+            onSelect: () => onTest(model),
+          })),
+        ]}
+      />
+    )
+  }
+  const matches = ordered.filter((model) => matchesModelQuery(query, model.id, model.name))
+  return (
+    <Popover
+      label="用哪个模型测试"
+      align="start"
+      trigger={trigger}
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        setQuery('')
+      }}
+    >
+      <div className={styles.testPicker}>
+        <SearchField value={query} onChange={setQuery} label="搜索测试模型" placeholder="搜索模型 ID 或名称" />
+        <div className={styles.testOptions}>
+          {matches.slice(0, SHOWN_MATCHES).map((model) => (
+            <Pressable
+              key={model.id}
+              disabled={disabled}
+              onClick={() => {
+                setOpen(false)
+                onTest(model)
+              }}
+            >
+              {modelName(model)}
+              {model.name && model.name !== model.id ? <span>{model.id}</span> : null}
+            </Pressable>
+          ))}
+          {!matches.length ? <span className={styles.muted}>没有匹配的模型</span> : null}
+          {matches.length > SHOWN_MATCHES ? (
+            <span className={styles.muted}>只显示前 {SHOWN_MATCHES} 个，输入关键词缩小范围。</span>
+          ) : null}
+        </div>
+      </div>
+    </Popover>
+  )
+}
 
 const customProviderKey = (displayName: string, providers: readonly ProviderView[]): string => {
   const base =
@@ -296,8 +378,6 @@ export function ModelProviderDetail({
   const submittedModels = modelPayload(savedRows)
   const testModels = submitsModels ? submittedModels : selected?.models.length ? selected.models : discovered
   const testModel = testModels[0]
-  const modelName = (model: (typeof testModels)[number]): string =>
-    'name' in model && model.name ? model.name : model.id
 
   // A different provider (or fresh data for it) resets the draft; typing never does.
   const selectedKey = selected ? `${selected.provider}:${selected.settingsRevision}` : requested
@@ -466,7 +546,7 @@ export function ModelProviderDetail({
   }
 
   /** The person picks the model the test request goes to, so a failure names the model that was asked. */
-  const testConnection = async (model: (typeof testModels)[number]): Promise<void> => {
+  const testConnection = async (model: TestModel): Promise<void> => {
     if (!providerId || pending) return
     setPending('test')
     try {
@@ -514,7 +594,16 @@ export function ModelProviderDetail({
     : (preset?.label ?? '自定义供应商')
 
   return (
-    <form className={styles.detail} autoComplete="off" onSubmit={(event) => void save(event)}>
+    <form
+      className={styles.detail}
+      autoComplete="off"
+      onSubmit={(event) => void save(event)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && event.target instanceof HTMLInputElement && event.target.type === 'search') {
+          event.preventDefault()
+        }
+      }}
+    >
       <ObjectHeader
         level={2}
         size="compact"
@@ -639,7 +728,7 @@ export function ModelProviderDetail({
             onPickedChange={setPicked}
           />
         ) : (
-          <ModelListView models={selected?.models ?? []} />
+          <ModelListView key={selectedKey} models={selected?.models ?? []} />
         )}
       </PropertyGroup>
 
@@ -746,21 +835,11 @@ export function ModelProviderDetail({
               获取可用模型
             </Button>
           ) : null}
-          <Menu
-            align="start"
-            trigger={
-              <Button busy={pending === 'test'} disabled={!canTest || pending !== null}>
-                测试连接
-              </Button>
-            }
-            items={[
-              { heading: '用哪个模型测试' },
-              ...testModels.map((model) => ({
-                key: model.id,
-                label: modelName(model),
-                onSelect: () => void testConnection(model),
-              })),
-            ]}
+          <TestModelPicker
+            models={testModels}
+            busy={pending === 'test'}
+            disabled={!canTest || pending !== null}
+            onTest={(model) => void testConnection(model)}
           />
         </div>
         <Button type="submit" variant="primary" busy={pending === 'save'} disabled={!canSave || pending !== null}>

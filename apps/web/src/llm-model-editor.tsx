@@ -31,6 +31,8 @@ export interface EditableModel {
 /** One editable model row; numeric fields stay as typed text until the row is submitted. */
 export interface ModelRow {
   readonly key: string
+  /** Stable while editing so typing into the id field never moves its row. */
+  readonly initialId: string
   readonly id: string
   readonly name: string
   readonly contextWindow: string
@@ -63,6 +65,7 @@ const rowKey = (): string => `model-row-${(nextRowKey += 1)}`
 
 export const modelRowFromModel = (model: EditableModel): ModelRow => ({
   key: rowKey(),
+  initialId: model.id,
   id: model.id,
   name: model.name && model.name !== model.id ? model.name : '',
   contextWindow: model.contextWindow === undefined ? '' : String(model.contextWindow),
@@ -74,6 +77,7 @@ export const modelRowFromModel = (model: EditableModel): ModelRow => ({
 
 export const emptyModelRow = (): ModelRow => ({
   key: rowKey(),
+  initialId: '',
   id: '',
   name: '',
   contextWindow: '',
@@ -162,6 +166,12 @@ export const modelsToAdd = (rows: readonly ModelRow[], discovered: readonly Edit
   })
 }
 
+const idOrder = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
+
+/** Sort copies for display, preserving the provider's stored order and chosen defaults. */
+export const modelsById = <T extends { readonly id: string }>(models: readonly T[]): T[] =>
+  [...models].sort((left, right) => idOrder.compare(left.id, right.id))
+
 /** Whether a model id or display name contains every space-separated word of the query, ignoring case. */
 export const matchesModelQuery = (query: string, id: string, name?: string): boolean => {
   const words = query.trim().toLowerCase().split(/\s+/u).filter(Boolean)
@@ -183,7 +193,7 @@ export const appendModels = (
   }
 }
 
-/** Lists longer than this show search and bulk selection. */
+/** Lists of this size also offer bulk selection. */
 export const BULK_TOOLS_FROM = 10
 /** Most matches drawn at once; long catalogs ask for a narrower search instead. */
 export const SHOWN_MATCHES = 200
@@ -401,9 +411,8 @@ function ModelCandidates({
 }
 
 /**
- * Editable model catalog of one provider. Narrow containers drop the output column first, then the display name and
- * thinking levels; the id, context size and image switch always stay. Long lists gain a search box and bulk selection. Every edit, bulk
- * deletes included, takes effect only when the provider is saved.
+ * Editable model catalog of one provider.
+ * Edits and bulk deletes only take effect when the provider is saved.
  */
 export function ModelListEditor({
   rows,
@@ -442,15 +451,28 @@ export function ModelListEditor({
     onChange(rows.map((row) => (row.key === key ? { ...row, ...patch } : row)))
   }
   const error = validate ? visibleModelRowsError(rows, touched, { revealAll: revealErrors, listTouched }) : undefined
-  const addable = useMemo(() => modelsToAdd(rows, discovered), [rows, discovered])
+  const catalog = useMemo(() => modelsById(discovered), [discovered])
+  const addable = useMemo(() => modelsToAdd(rows, catalog), [rows, catalog])
   const bulk = rows.length >= BULK_TOOLS_FROM
-  const matches = bulk ? rows.filter((row) => pinned(row.key) || matchesModelQuery(query, row.id, row.name)) : rows
-  const shown = bulk ? matches.filter((row, index) => index < SHOWN_MATCHES || pinned(row.key)) : rows
+  const ordered = useMemo(
+    () =>
+      [...rows].sort((a, b) =>
+        a.initialId && b.initialId
+          ? idOrder.compare(a.initialId, b.initialId)
+          : Number(!a.initialId) - Number(!b.initialId),
+      ),
+    [rows],
+  )
+  const matches = query
+    ? ordered.filter((row) => pinned(row.key) || matchesModelQuery(query, row.id, row.name))
+    : ordered
+  const shown = matches.filter((row, index) => index < SHOWN_MATCHES || pinned(row.key))
   const selected = rows.filter((row) => chosen.has(row.key))
   const matchesSelected = matches.filter((row) => chosen.has(row.key)).length
   const search = (next: string): void => {
     setQuery(next)
     setEdited(new Set())
+    setAdded(new Set())
   }
   const select = (keys: readonly string[], on: boolean): void => {
     const next = new Set(chosen)
@@ -608,7 +630,7 @@ export function ModelListEditor({
   ]
   return (
     <div className={styles.modelEditor}>
-      {bulk ? (
+      {rows.length > 1 || query || selected.length ? (
         <div className={styles.listTools}>
           <SearchField value={query} onChange={search} label="搜索模型列表" placeholder="搜索模型 ID 或名称" />
           {selected.length > 0 ? (
@@ -638,9 +660,7 @@ export function ModelListEditor({
         empty={rows.length === 0 ? '还没有模型' : '没有匹配的模型'}
         footer={
           <>
-            <span>
-              {query && bulk ? `匹配 ${matches.length} 个，共 ${rows.length} 个模型` : `${rows.length} 个模型`}
-            </span>
+            <span>{query ? `匹配 ${matches.length} 个，共 ${rows.length} 个模型` : `${rows.length} 个模型`}</span>
             <Button
               size="small"
               icon={<Plus size={14} aria-hidden="true" />}
@@ -677,6 +697,9 @@ export function ModelListEditor({
 
 /** Read-only catalog for providers whose models come fixed with their adapter. */
 export function ModelListView({ models }: { readonly models: readonly EditableModel[] }): ReactNode {
+  const [query, setQuery] = useState('')
+  const ordered = useMemo(() => modelsById(models), [models])
+  const matches = ordered.filter((model) => matchesModelQuery(query, model.id, model.name))
   const columns: readonly Column<EditableModel>[] = [
     { key: 'name', header: '模型', width: 'minmax(160px, 2fr)', render: (model) => model.name ?? model.id },
     {
@@ -694,5 +717,18 @@ export function ModelListView({ models }: { readonly models: readonly EditableMo
       render: (model) => (model.inputModalities?.includes('image') ? '支持' : '—'),
     },
   ]
-  return <DataTable label="模型列表" columns={columns} rows={models} rowKey={(model) => model.id} empty="没有模型" />
+  return (
+    <div className={styles.fixedModels}>
+      {models.length > 1 ? (
+        <SearchField value={query} onChange={setQuery} label="搜索模型列表" placeholder="搜索模型 ID 或名称" />
+      ) : null}
+      <DataTable
+        label="模型列表"
+        columns={columns}
+        rows={matches}
+        rowKey={(model) => model.id}
+        empty={models.length ? '没有匹配的模型' : '没有模型'}
+      />
+    </div>
+  )
 }

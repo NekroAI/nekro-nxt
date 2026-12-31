@@ -21,6 +21,7 @@ declare const styles: {
   readonly effortTrigger: string
   readonly fieldError: string
   readonly fields: string
+  readonly fixedModels: string
   readonly listActions: string
   readonly listTools: string
   readonly loading: string
@@ -35,6 +36,8 @@ declare const styles: {
   readonly srOnly: string
   readonly status: string
   readonly tag: string
+  readonly testOptions: string
+  readonly testPicker: string
 }
 
 export default styles
