@@ -3,6 +3,14 @@
 # directory arrives with the host's owner (often root), which the runtime user could not write to.
 set -eu
 
+# Node reads proxy settings at process start. The management edge and local services stay on loopback.
+if [ -n "${http_proxy:-}${HTTP_PROXY:-}${https_proxy:-}${HTTPS_PROXY:-}" ]; then
+  export NODE_USE_ENV_PROXY="${NODE_USE_ENV_PROXY:-1}"
+  bypass="${no_proxy:-${NO_PROXY:-}}"
+  export NO_PROXY="localhost,127.0.0.1,[::1]${bypass:+,$bypass}"
+  export no_proxy="$NO_PROXY"
+fi
+
 uid="${NEKRO_UID:-10001}"
 gid="${NEKRO_GID:-10001}"
 

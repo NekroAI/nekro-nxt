@@ -69,6 +69,8 @@ const requestPinnedAddress = async (
       {
         method,
         headers: Object.fromEntries(headers.entries()),
+        // Keep the validated destination independent of the process-wide proxy.
+        agent: false,
         lookup: pinnedLookup(resolved),
         ...(url.protocol === 'https:' && !isIP(urlHostname(url)) ? { servername: urlHostname(url) } : {}),
       },

@@ -28,12 +28,13 @@ export const reserveJourneyPort = (): Promise<number> =>
     })
   })
 
-export const spawnJourneyServer = (port: number, dataRoot: string): JourneyServer => {
+export const spawnJourneyServer = (port: number, dataRoot: string, environment?: NodeJS.ProcessEnv): JourneyServer => {
   const repositoryRoot = path.resolve(import.meta.dirname, '../../../..')
   const child = spawn(process.execPath, [path.join(repositoryRoot, 'apps/server/dist/main.mjs')], {
     cwd: repositoryRoot,
     env: {
       ...process.env,
+      ...environment,
       NEKRO_DATA: dataRoot,
       NEKRO_DIST_INDEX: path.join(repositoryRoot, 'apps/web/dist/index.html'),
       NEKRO_HOST: '127.0.0.1',

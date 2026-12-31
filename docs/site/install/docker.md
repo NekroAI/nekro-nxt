@@ -55,6 +55,22 @@ docker compose ps
 docker compose logs -f nekro-nxt
 ```
 
+## 让服务端通过代理访问模型
+
+如果服务器需要通过 HTTP 代理连接模型服务，在仓库的 `docker-compose.yml` 同目录的 `.env` 里填写代理地址。把示例中的主机名换成容器能访问的地址。
+
+```dotenv
+HTTP_PROXY=http://proxy.example.test:7890
+HTTPS_PROXY=http://proxy.example.test:7890
+NO_PROXY=model.example.test,host.docker.internal
+```
+
+代理在宿主机上时，填写宿主机的局域网地址，并确认代理允许容器连接。容器中的 `127.0.0.1` 指向容器自己。把需要直连的局域网主机名或 IP 写进 `NO_PROXY`，多个地址用英文逗号隔开。容器内的本机连接默认直连。
+
+保留管理密钥和原有数据卷，运行 `docker compose up -d` 更新容器。用 `docker run` 部署时，在原启动命令中用 `-e` 传入这些变量，重新创建容器。在「设置 → 运行引擎 → DSH」选择供应商，点「测试连接」并查看代理日志。测试会向模型发出请求，供应商可能计费。
+
+这项设置用于服务端发出的请求。需要核对目标 IP 的扩展请求和附件下载仍直连。浏览器访问实例的反向代理另见[通过公网和 HTTPS 访问](https.md)。
+
 ## 从源码构建镜像
 
 需要验证当前检出或修改服务端代码时，可以构建本地镜像：

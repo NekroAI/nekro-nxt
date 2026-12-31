@@ -108,6 +108,8 @@ export const fetchAdapterRemoteBytes: AdapterAssetHost['fetchRemoteBytes'] = asy
       target,
       {
         method: 'GET',
+        // Connect to the validated address even when the process has an outbound proxy.
+        agent: false,
         headers: { Accept: '*/*' },
         ...(target.protocol === 'https:' && !literalFamily ? { servername: hostname } : {}),
         lookup: pinnedAdapterAssetLookup(selected),
