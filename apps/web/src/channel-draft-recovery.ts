@@ -1,8 +1,10 @@
-import { AssetIdSchema } from '@nekro-nxt/contracts'
+import { AssetIdSchema, ConsoleAudienceSchema } from '@nekro-nxt/contracts'
 import { randomId } from './random-id.js'
 import type { ChannelDraft, ChannelAttachment } from './channel-drafts.js'
 
-const key = 'nekro-nxt.channel-drafts.v1'
+// Older clients cannot safely restore a draft that was never intended for the group.
+const legacyKey = 'nekro-nxt.channel-drafts.v1'
+const key = 'nekro-nxt.channel-drafts.v2'
 const serializableAttachment = (item: ChannelAttachment) => ({
   id: item.id,
   name: item.name,
@@ -55,7 +57,7 @@ const parseAttachments = (value: unknown): readonly ChannelAttachment[] =>
 export const readChannelDraftRecovery = (): Readonly<Record<string, ChannelDraft>> => {
   try {
     if (typeof window === 'undefined') return {}
-    const text = window.sessionStorage.getItem(key)
+    const text = window.sessionStorage.getItem(key) ?? window.sessionStorage.getItem(legacyKey)
     if (!text) return {}
     const value: unknown = JSON.parse(text)
     if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
@@ -64,9 +66,21 @@ export const readChannelDraftRecovery = (): Readonly<Record<string, ChannelDraft
         if (typeof draft === 'string') return draft.trim() ? [[id, { text: draft, revision: 0 }]] : []
         if (!isRecord(draft) || typeof draft['text'] !== 'string') return []
         const text = draft['text']
+        const audience = ConsoleAudienceSchema.optional().safeParse(draft['audience'])
+        if (!audience.success) return []
         const attachments = parseAttachments(draft['attachments'])
-        if (!text.trim() && !attachments.length) return []
-        return [[id, { text, revision: 0, ...(attachments.length ? { attachments } : {}) }]]
+        if (!text.trim() && !attachments.length && !audience.data) return []
+        return [
+          [
+            id,
+            {
+              text,
+              revision: 0,
+              ...(audience.data ? { audience: audience.data } : {}),
+              ...(attachments.length ? { attachments } : {}),
+            },
+          ],
+        ]
       }),
     )
   } catch {
@@ -79,14 +93,19 @@ export const saveChannelDraftRecovery = (drafts: Readonly<Record<string, Channel
     if (typeof window === 'undefined') return false
     const entries = Object.fromEntries(
       Object.entries(drafts)
-        .filter(([, draft]) => draft.text.trim() || (draft.attachments?.length ?? 0) > 0)
+        .filter(([, draft]) => draft.audience || draft.text.trim() || (draft.attachments?.length ?? 0) > 0)
         .map(([id, draft]) => [
           id,
-          { text: draft.text, attachments: draft.attachments?.map(serializableAttachment) ?? [] },
+          {
+            text: draft.text,
+            audience: draft.audience,
+            attachments: draft.attachments?.map(serializableAttachment) ?? [],
+          },
         ]),
     )
     if (Object.keys(entries).length > 0) window.sessionStorage.setItem(key, JSON.stringify(entries))
     else window.sessionStorage.removeItem(key)
+    window.sessionStorage.removeItem(legacyKey)
     return true
   } catch {
     return false

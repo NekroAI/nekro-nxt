@@ -2,6 +2,7 @@ import type { ChannelRuntimeProjection } from '@nekro-nxt/contracts'
 import {
   AlarmClock,
   Hourglass,
+  LockKeyhole,
   BellOff,
   Blocks,
   BellRing,
@@ -78,6 +79,18 @@ export const MessageRow = memo(function MessageRow({
     role: message.role,
     ...(message.origin ? { origin: message.origin } : {}),
   })
+  if (message.audience === 'agent-only') {
+    return (
+      <div className={styles.scheduledNotice} data-message-id={message.id} aria-label="内部消息">
+        <LockKeyhole size={14} aria-hidden="true" />
+        <div className={styles.scheduledNoticeText}>
+          <span className={styles.scheduledNoticeTitle}>内部消息 · 仅智能体可见</span>
+          <MessageContent message={message} variant="system-event" />
+        </div>
+        <span className={styles.time}>{message.time}</span>
+      </div>
+    )
+  }
   if (message.command !== undefined) {
     const command = message.command
     const statuses = {
@@ -214,6 +227,12 @@ export const MessageRow = memo(function MessageRow({
       <div className={styles.bubble} data-content>
         <MessageContent message={message} />
       </div>
+      {message.audience === 'channel-only' ? (
+        <div className={styles.hookNote}>
+          <EyeOff aria-hidden="true" />
+          隔离发送 · 智能体不可见
+        </div>
+      ) : null}
       {message.inboundHook?.hostAnnotations?.map((note, index) => (
         <div key={index} className={styles.hookNote} data-host-note="">
           <AudioLines aria-hidden="true" />

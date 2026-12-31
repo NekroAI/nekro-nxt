@@ -623,8 +623,27 @@ export function Menu({
 }) {
   // On a phone the menu dims the page behind it, so a tap outside only closes it instead of reaching what is there.
   const phone = usePhone()
+  const [localOpen, setLocalOpen] = useState(false)
+  const visible = open ?? localOpen
+  // The modal menu is portalled to the body. Keep the aria-hidden page out of keyboard navigation, too.
+  useLayoutEffect(() => {
+    if (!phone || !visible) return
+    const page = document.getElementById('root')
+    if (!page || page.inert) return
+    page.inert = true
+    return () => {
+      page.inert = false
+    }
+  }, [phone, visible])
   return (
-    <RadixMenu.Root modal={phone} {...(open === undefined ? {} : { open })} {...(onOpenChange ? { onOpenChange } : {})}>
+    <RadixMenu.Root
+      modal={phone}
+      open={visible}
+      onOpenChange={(next) => {
+        if (open === undefined) setLocalOpen(next)
+        onOpenChange?.(next)
+      }}
+    >
       <RadixMenu.Trigger asChild>{trigger}</RadixMenu.Trigger>
       <RadixMenu.Portal>
         <RadixMenu.Content className={styles.menu} align={align} sideOffset={6} aria-label={label}>

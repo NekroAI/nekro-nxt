@@ -512,10 +512,11 @@ export function registerExtensionsRoutes({
                 .object({ channelId: ChannelIdSchema, limit: z.number().int().min(1).max(100).default(50) })
                 .strict()
                 .parse(input.input)
-              value = buildSnapshotMessage(runtime, request.channelId, { limit: request.limit })
+              value = buildSnapshotMessage(runtime, request.channelId, { limit: request.limit, viewer: 'extension' })
             } else if (input.method === 'messages.send') {
               const request = z.object({ channelId: ChannelIdSchema, message: z.unknown() }).strict().parse(input.input)
               const message = HostApiContracts.sendChannelMessage.parseRequest(request.message)
+              if (message.audience !== undefined) throw new Error('请在频道输入框选择发送方式。')
               validateComposerAssets(runtime, request.channelId, message.parts)
               const channel = runtime.repository.getChannel(request.channelId)
               if (!channel) throw new Error('频道不存在。')

@@ -29,7 +29,10 @@ export function createChannelAttachmentActions(get: () => ChannelDraftState): Ch
     try {
       const bytes = new Uint8Array(await item.file.arrayBuffer())
       if (controller.signal.aborted || find(channelId, item.id) !== item) return
-      const result = await workspaceApi.uploadChannelAsset(channelId, bytes, item.name, { signal: controller.signal })
+      const result = await workspaceApi.uploadChannelAsset(channelId, bytes, item.name, {
+        signal: controller.signal,
+        audience: get().channelDrafts[channelId]?.audience,
+      })
       replace(channelId, item, {
         id: item.id,
         assetId: result.assetId,

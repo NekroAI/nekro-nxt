@@ -1,4 +1,4 @@
-import { createHistoryRepository } from './history.js'
+import { createHistoryRepository, visibleOutbound } from './history.js'
 import { and, asc, eq, inArray, or } from 'drizzle-orm'
 import type { AdapterDeliveryReceipt } from '@nekro-nxt/adapter-sdk'
 import { AdapterDeliveryReceiptSchema } from '@nekro-nxt/adapter-sdk'
@@ -161,6 +161,7 @@ export function createOutboxRepository(database: DrizzleCoreDatabase): OutboxSli
           and(
             or(eq(episodes.channelId, channelId), eq(outboundIntents.channelId, channelId)),
             eq(outboundIntents.logicalMessageId, logicalMessageId),
+            visibleOutbound,
           ),
         )
         .get()
@@ -288,6 +289,7 @@ export function createOutboxRepository(database: DrizzleCoreDatabase): OutboxSli
           and(
             or(eq(episodes.channelId, channelId), eq(outboundIntents.channelId, channelId)),
             eq(outboundIntents.logicalMessageId, logicalMessageId),
+            visibleOutbound,
           ),
         )
         .get()

@@ -1169,7 +1169,7 @@ export function registerWorkspaceRoutes({
           writeError(res, 405, 'method-not-allowed', 'Method not allowed.')
           return
         }
-        if (!runtime.repository.canAccessAsset(assetId, typedChannelId)) {
+        if (!runtime.repository.canAccessAsset(assetId, typedChannelId, 'console')) {
           writeError(res, 404, 'asset-not-found', '当前频道无法访问此资源。')
           return
         }
@@ -1250,6 +1250,7 @@ export function registerWorkspaceRoutes({
             ? undefined
             : { occurredAt: params.beforeOccurredAt, sourceId: params.beforeSourceId }
         const page = buildSnapshotMessage(runtime, typedChannelId, {
+          viewer: 'console',
           limit: params.limit + 1,
           ...(before === undefined ? {} : { before }),
         })
@@ -1277,8 +1278,12 @@ export function registerWorkspaceRoutes({
           writeError(res, 404, 'not-found', '频道不存在。')
           return
         }
-        const command = recognizeCommand(parsed.parts)
-        if (command.kind === 'command') {
+        if (parsed.audience !== undefined && (channel.kind === 'internal' || parsed.senderMemberId !== undefined)) {
+          writeError(res, 400, 'invalid-audience', '只有外部频道的管理员消息可以选择发送方式。')
+          return
+        }
+        const command = parsed.audience === undefined ? recognizeCommand(parsed.parts) : undefined
+        if (command?.kind === 'command') {
           if (parsed.clientEventId === undefined) {
             writeError(res, 400, 'command-request-id-required', '执行命令需要客户端请求 ID，以避免重复操作。')
             return
@@ -1295,7 +1300,16 @@ export function registerWorkspaceRoutes({
           })
           return
         }
-        validateComposerAssets(runtime, typedChannelId, parsed.parts)
+        validateComposerAssets(runtime, typedChannelId, parsed.parts, parsed)
+        if (parsed.audience === 'agent-only') {
+          const result = await runtime.channels.postConsoleInput({
+            channelId: typedChannelId,
+            parts: parsed.parts,
+            ...(parsed.clientEventId === undefined ? {} : { clientRequestId: parsed.clientEventId }),
+          })
+          writeContractJson(res, 200, HostApiContracts.sendChannelMessage, result)
+          return
+        }
         if (channel.kind === 'internal') {
           const result = await runtime.internalChannel.postMessage({
             channelId: typedChannelId,
@@ -1325,7 +1339,8 @@ export function registerWorkspaceRoutes({
         }
         const result = await runtime.channels.sendAdminConsoleMessage({
           channelId: typedChannelId,
-          parts: command.kind === 'escaped' ? command.parts : parsed.parts,
+          parts: command?.kind === 'escaped' ? command.parts : parsed.parts,
+          ...(parsed.audience === 'channel-only' ? { channelOnly: true } : {}),
           ...(parsed.clientEventId === undefined ? {} : { clientRequestId: parsed.clientEventId }),
         })
         if (result.status === 'failed' || result.status === 'unknown') {

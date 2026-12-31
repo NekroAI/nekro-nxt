@@ -30,4 +30,28 @@ describe('channel draft recovery across a release refresh', () => {
     expect(saveChannelDraftRecovery({ channel: { text: '示例', revision: 0 } })).toBe(false)
     expect(readChannelDraftRecovery()).toEqual({})
   })
+
+  it('retains the mode for empty channels and never restores an unknown audience as public', () => {
+    const storage = new Map<string, string>()
+    const old = 'nekro-nxt.channel-drafts.v1'
+    const current = 'nekro-nxt.channel-drafts.v2'
+    vi.stubGlobal('window', {
+      sessionStorage: {
+        getItem: (key: string) => storage.get(key),
+        setItem: (key: string, value: string) => storage.set(key, value),
+        removeItem: (key: string) => storage.delete(key),
+      },
+    })
+    storage.set(old, JSON.stringify({ a: '原有草稿' }))
+    expect(readChannelDraftRecovery()['a']?.text).toBe('原有草稿')
+    const drafts = {
+      a: { text: '仅内部', audience: 'agent-only', revision: 0 },
+      b: { text: '', audience: 'channel-only', revision: 0 },
+    } as const
+    expect(saveChannelDraftRecovery(drafts)).toBe(true)
+    expect(storage.has(old)).toBe(false)
+    expect(readChannelDraftRecovery()).toEqual(drafts)
+    storage.set(current, JSON.stringify({ a: { text: '未识别的范围', audience: 'invalid' } }))
+    expect(readChannelDraftRecovery()).toEqual({})
+  })
 })

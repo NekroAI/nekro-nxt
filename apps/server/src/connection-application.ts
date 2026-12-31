@@ -1186,7 +1186,7 @@ export class ConnectionApplicationService {
           }
         },
         read: async ({ assetId, channelId }) => {
-          if (!this.ports.repository.canAccessAsset(assetId, channelId)) {
+          if (!this.ports.repository.canAccessAsset(assetId, channelId, 'adapter')) {
             throw new Error('Adapter Asset is not authorized for this Channel.')
           }
           const asset = this.ports.repository.getAssetById(assetId)

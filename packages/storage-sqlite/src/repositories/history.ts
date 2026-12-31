@@ -1,4 +1,5 @@
 import { and, desc, eq, exists, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm'
+import { ISOLATED_CONSOLE_SOURCE_TURN } from '@nekro-nxt/channel-runtime'
 import type {
   ChannelHistoryCursor,
   ChannelHistoryEntry,
@@ -17,6 +18,8 @@ const historyLimit = (value = 50): number => {
 }
 
 const visibleInbound = sql`coalesce(json_type(${channelEvents.facts}, '$.consoleAnchor'), 'null') != 'true'`
+// IS NOT also retains ordinary intents without a source turn. Filter before pagination and search limits.
+export const visibleOutbound = sql`${outboundIntents.sourceTurnId} is not ${ISOLATED_CONSOLE_SOURCE_TURN}`
 const beforeCursor = (
   time: typeof channelEvents.receivedAt | typeof outboundIntents.createdAt,
   id: typeof channelEvents.id | typeof outboundIntents.id,
@@ -120,6 +123,9 @@ export function createHistoryRepository(
             and(
               eq(channelEvents.channelId, channelId),
               visibleInbound,
+              filter.viewer === 'extension'
+                ? sql`json_type(${channelEvents.facts}, '$.consoleInput') is not 'true'`
+                : undefined,
               admitted,
               senders,
               timeRange(channelEvents.receivedAt, filter),
@@ -141,6 +147,7 @@ export function createHistoryRepository(
             .where(
               and(
                 or(eq(episodes.channelId, channelId), eq(outboundIntents.channelId, channelId)),
+                filter.viewer === 'console' ? undefined : visibleOutbound,
                 episodeId === undefined ? undefined : eq(episodes.id, episodeId),
                 timeRange(outboundIntents.createdAt, filter),
                 beforeCursor(outboundIntents.createdAt, outboundIntents.id, before),

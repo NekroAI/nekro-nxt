@@ -80,6 +80,7 @@ export function buildTimeline(
       previous.role === message.role &&
       previous.author === message.author &&
       previous.origin === message.origin &&
+      previous.audience === message.audience &&
       at - (previous.occurredAt ?? 0) < GROUP_WINDOW_MS
     items.push({ kind: 'message', key: message.id, message, continued })
     previous = message

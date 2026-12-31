@@ -21,7 +21,7 @@ import {
   type CommunityFeedbackSettings,
   type CommunityFeedbackSummary,
 } from '@nekro-nxt/contracts'
-import { isAdminConsoleOutbound } from '@nekro-nxt/channel-runtime'
+import { isAdminConsoleOutbound, isConsoleInput } from '@nekro-nxt/channel-runtime'
 import type { CommunityFeedbackIdentity, SqliteCoreRepository } from '@nekro-nxt/storage-sqlite'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -222,7 +222,10 @@ export class CommunityFeedbackService {
     const excerpt = (value.conversationRefs ?? []).map((messageId) => {
       if (context.channelId === null) throw new Error('只能附上当前频道的消息。')
       const entry = this.#repository.getChannelHistoryEntryByLogicalMessageId(context.channelId, messageId)
-      if (!entry || (entry.source === 'channel-event' && entry.facts?.['consoleAnchor'] === true))
+      if (
+        !entry ||
+        (entry.source === 'channel-event' && (entry.facts?.['consoleAnchor'] === true || isConsoleInput(entry)))
+      )
         throw new Error('有消息不属于当前频道，或已不可读取。')
       const speaker =
         entry.source === 'channel-event' && entry.senderMemberId

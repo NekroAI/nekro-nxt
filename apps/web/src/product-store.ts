@@ -372,9 +372,10 @@ export function createProductStore(
         throw error
       }
     },
-    sendMessage: async (channelId, body, attachments = []) => {
+    sendMessage: async (channelId, body, attachments = [], audience) => {
       await requireHost().actions['channels.sendMessage']({
         channelId: requireValue(channelId, '缺少目标频道，请刷新页面后重试。'),
+        ...(audience === undefined ? {} : { audience }),
         parts: [
           ...(body.trim() ? [{ type: 'text' as const, text: body }] : []),
           ...attachments.map((attachment) =>

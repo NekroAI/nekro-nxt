@@ -7,7 +7,7 @@ import {
   type JsonValue,
 } from '@nekro-nxt/contracts'
 import type { ChannelEventRecord, CoreRepository } from '@nekro-nxt/core'
-import type { RuntimeRepository } from '@nekro-nxt/channel-runtime'
+import { isConsoleInput, type RuntimeRepository } from '@nekro-nxt/channel-runtime'
 import type { ChannelTurnTrigger } from './channel-turn-origin.js'
 
 export type TurnRequester =
@@ -70,7 +70,8 @@ export const turnTriggerOf = (
     (channel.kind === 'internal' &&
       channel.connectionId === sources.internalConnectionId &&
       event.kind === 'message-created') ||
-    event.facts?.['consoleAnchor'] === true
+    event.facts?.['consoleAnchor'] === true ||
+    isConsoleInput(event)
   ) {
     return { ...found, requester: { kind: 'admin' } }
   }

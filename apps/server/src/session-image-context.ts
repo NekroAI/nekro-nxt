@@ -28,7 +28,7 @@ import {
   type UserMessage,
 } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
-import { isAdminConsoleOutbound, type ChannelHistoryEntry } from '@nekro-nxt/channel-runtime'
+import { isAdminConsoleOutbound, isConsoleInput, type ChannelHistoryEntry } from '@nekro-nxt/channel-runtime'
 import {
   AssetIdSchema,
   messagePartAssetIds,
@@ -486,6 +486,8 @@ export const memberLabel = (member: MemberSummary): string => {
   return `${name}（${member.memberId}）`
 }
 
+export const CONSOLE_INPUT_HEADER = '〔管理员内部消息，频道成员看不到。请勿转述内部内容，可按需在频道回复。〕'
+
 export const historyEntrySenderDescription = (
   history: ProductChannelHistoryRepository,
   entry: ChannelHistoryEntry,
@@ -494,6 +496,7 @@ export const historyEntrySenderDescription = (
   if (entry.source === 'outbound-intent') {
     return isAdminConsoleOutbound(entry.sourceTurnId) ? '，管理员用你的账号发的' : '，你发的'
   }
+  if (isConsoleInput(entry)) return '，管理员内部消息，未发到频道'
   if (entry.senderMemberId === undefined) return ''
   return `，${memberLabel(memberSummary(history, entry.senderMemberId, relations))}`
 }
@@ -539,9 +542,11 @@ export const historyEntryLine = (
       ? isAdminConsoleOutbound(entry.sourceTurnId)
         ? ' 管理员用你的账号'
         : ' 你'
-      : entry.senderMemberId === undefined
-        ? ''
-        : ` ${memberLabel(memberSummary(history, entry.senderMemberId, relations))}`
+      : isConsoleInput(entry)
+        ? ' 管理员内部消息（未发到频道）'
+        : entry.senderMemberId === undefined
+          ? ''
+          : ` ${memberLabel(memberSummary(history, entry.senderMemberId, relations))}`
   const text = historyPartsText(history, entry.parts, relations).replace(/\s*\n\s*/gu, ' ⏎ ')
   const body =
     text.length > HISTORY_LINE_MAX_CHARS
@@ -1511,7 +1516,11 @@ export class SessionImageContext {
   ): Promise<ContentBlock[]> {
     const sender =
       event.senderMemberId === undefined ? undefined : memberSummary(this.#history, event.senderMemberId, this.#members)
-    const senderDescription = sender === undefined ? '' : ` ${memberLabel(sender)}`
+    const senderDescription = isConsoleInput(event)
+      ? CONSOLE_INPUT_HEADER
+      : sender === undefined
+        ? ''
+        : ` ${memberLabel(sender)}`
     // A mention of the account already reads 「@你」 in place; the note covers platforms that @ without a mention part.
     const mentionsSelf = event.parts.some(
       (part) => part.type === 'mention' && this.#members?.describe(part.memberId).kind === 'self',

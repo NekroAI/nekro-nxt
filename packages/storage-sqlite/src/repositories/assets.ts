@@ -1,9 +1,11 @@
-import { and, eq, lt, sql } from 'drizzle-orm'
+import { and, eq, lt, or, sql } from 'drizzle-orm'
+import { ISOLATED_CONSOLE_SOURCE_TURN } from '@nekro-nxt/channel-runtime'
 import type { AssetAccessRepository, AssetChannelGrant, AssetRecord } from '@nekro-nxt/core'
 import type { AssetId, ChannelId } from '@nekro-nxt/contracts'
 import type { DrizzleCoreDatabase } from '../database.js'
 import { assetChannelGrants, assetOccurrences, assets, channelEvents, episodes, outboundIntents } from '../schema.js'
 import { AssetChannelGrantRowSchema, AssetRowSchema } from '../row-schemas.js'
+import { visibleOutbound } from './history.js'
 
 const toAsset = (input: typeof assets.$inferSelect): AssetRecord => {
   const row = AssetRowSchema.parse(input)
@@ -26,7 +28,8 @@ const toAssetChannelGrant = (input: typeof assetChannelGrants.$inferSelect): Ass
   }
 }
 
-export function createAssetsRepository(database: DrizzleCoreDatabase): AssetAccessRepository & {
+export function createAssetsRepository(database: DrizzleCoreDatabase): Omit<AssetAccessRepository, 'canAccessAsset'> & {
+  canAccessAsset(assetId: AssetId, channelId: ChannelId, reader?: 'console' | 'adapter'): boolean
   getAssetById(id: AssetId): AssetRecord | undefined
   revokeUnusedAgentAsset(assetId: AssetId, channelId: ChannelId): 'revoked' | 'in-use' | 'not-granted'
   revokeUnusedBrowserAsset(assetId: AssetId, channelId: ChannelId): 'revoked' | 'in-use' | 'not-granted'
@@ -53,8 +56,13 @@ export function createAssetsRepository(database: DrizzleCoreDatabase): AssetAcce
       const outbound = tx
         .select({ id: outboundIntents.id })
         .from(outboundIntents)
-        .innerJoin(episodes, eq(episodes.id, outboundIntents.episodeId))
-        .where(and(eq(episodes.channelId, channelId), sql`instr(${outboundIntents.parts}, ${assetId}) > 0`))
+        .leftJoin(episodes, eq(episodes.id, outboundIntents.episodeId))
+        .where(
+          and(
+            or(eq(episodes.channelId, channelId), eq(outboundIntents.channelId, channelId)),
+            sql`instr(${outboundIntents.parts}, ${assetId}) > 0`,
+          ),
+        )
         .get()
       const historical = tx
         .select({ id: channelEvents.id })
@@ -122,7 +130,7 @@ export function createAssetsRepository(database: DrizzleCoreDatabase): AssetAcce
         .all()
       for (const grant of expired) revokeUnused(grant.assetId, grant.channelId, 'browser-composer')
     },
-    canAccessAsset(assetId, channelId): boolean {
+    canAccessAsset(assetId, channelId, reader): boolean {
       const occurrence = database
         .select({ assetId: assetOccurrences.assetId })
         .from(assetOccurrences)
@@ -130,11 +138,40 @@ export function createAssetsRepository(database: DrizzleCoreDatabase): AssetAcce
         .where(and(eq(assetOccurrences.assetId, assetId), eq(channelEvents.channelId, channelId)))
         .get()
       if (occurrence !== undefined) return true
+      const grant = database
+        .select({ source: assetChannelGrants.source })
+        .from(assetChannelGrants)
+        .where(and(eq(assetChannelGrants.assetId, assetId), eq(assetChannelGrants.channelId, channelId)))
+        .get()
+      if (!grant) return false
+      if (reader || grant.source !== 'browser-composer') return true
+      // A console upload can be delivered and previewed without granting the agent its bytes.
+      // The same content may also have been shared in an ordinary message in this channel.
+      const containsAsset = sql`exists (select 1 from json_each(${outboundIntents.parts}) part where json_extract(part.value, '$.assetId') = ${assetId})`
+      const isolated = database
+        .select({ id: outboundIntents.id })
+        .from(outboundIntents)
+        .where(
+          and(
+            eq(outboundIntents.channelId, channelId),
+            eq(outboundIntents.sourceTurnId, ISOLATED_CONSOLE_SOURCE_TURN),
+            containsAsset,
+          ),
+        )
+        .get()
+      if (!isolated) return true
       return (
         database
-          .select({ assetId: assetChannelGrants.assetId })
-          .from(assetChannelGrants)
-          .where(and(eq(assetChannelGrants.assetId, assetId), eq(assetChannelGrants.channelId, channelId)))
+          .select({ id: outboundIntents.id })
+          .from(outboundIntents)
+          .leftJoin(episodes, eq(episodes.id, outboundIntents.episodeId))
+          .where(
+            and(
+              or(eq(episodes.channelId, channelId), eq(outboundIntents.channelId, channelId)),
+              visibleOutbound,
+              containsAsset,
+            ),
+          )
           .get() !== undefined
       )
     },

@@ -2,6 +2,7 @@ import { Context } from '@deepseek-ai/cordis'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import type { AdapterHostContributionV2, PhysicalDeliveryRequest } from '@nekro-nxt/adapter-sdk'
 import {
+  ChannelMemberIdSchema,
   HostApiContracts,
   HostApiErrorSchema,
   type AssetId,
@@ -12,9 +13,11 @@ import { assetChannelGrants, assetOccurrences, openCoreDatabase } from '@nekro-n
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { historyEntryLine, historyEntrySenderDescription } from '../src/session-image-context.js'
+import { turnTriggerOf } from '../src/turn-trigger.js'
 import { NekroRuntime } from '../src/bootstrap.js'
-import { createNekroHostApi } from '../src/host-api.js'
+import { createNekroHostApi, projectChannelFact } from '../src/host-api.js'
 
 const MIB = 1024 * 1024
 const DAY = 24 * 60 * 60 * 1000
@@ -98,11 +101,15 @@ async function fixture() {
     return HostApiContracts.uploadChannelAsset.parseResponse(await response.json())
   }
   let nextEvent = 0
-  const send = (channelId: ChannelId, parts: HostApiRequest<'sendChannelMessage'>['parts']) =>
+  const send = (
+    channelId: ChannelId,
+    parts: HostApiRequest<'sendChannelMessage'>['parts'],
+    options: Omit<HostApiRequest<'sendChannelMessage'>, 'parts'> = {},
+  ) =>
     fetch(`${origin}/api/channels/${channelId}/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ parts, clientEventId: `synthetic-composer-${++nextEvent}` }),
+      body: JSON.stringify({ parts, clientEventId: `synthetic-composer-${++nextEvent}`, ...options }),
     })
   const remove = async (channelId: ChannelId, assetId: AssetId) => {
     const response = await fetch(assetUrl(channelId, assetId), { method: 'DELETE' })
@@ -115,6 +122,70 @@ async function fixture() {
     return HostApiContracts.listChannelMessages.parseResponse(await response.json()).messages
   }
   return { runtime, database, channel, otherChannel, assetUrl, uploadResponse, upload, send, remove, history }
+}
+
+async function externalFixture(partType: 'image' | 'file', proactiveSend = true) {
+  const f = await fixture()
+  const delivered: PhysicalDeliveryRequest[] = []
+  const contribution: AdapterHostContributionV2 = {
+    apiVersion: 2,
+    descriptor: {
+      key: 'composer-fixture',
+      displayName: '合成附件平台',
+      description: 'Synthetic attachment capability fixture.',
+      provisioning: 'user-created',
+      aliasEditable: true,
+      channelDiscovery: 'adapter-observed',
+      channelKinds: ['group'],
+      activities: [],
+      features: {},
+      diagnostics: { receive: true, send: true },
+      configSchema: { type: 'object', dict: {} },
+    },
+    create: (host) =>
+      Promise.resolve({
+        capabilities: {
+          outbound: {
+            text: true,
+            mentions: false,
+            images: partType !== 'image',
+            files: partType !== 'file',
+            audio: false,
+            replies: false,
+            mixedContent: true,
+            proactiveSend,
+          },
+          activities: {},
+        },
+        start: async () => {
+          await host.account.report({ platformUserId: 'synthetic-composer-account', observedAt: Date.now() })
+          host.diagnostics.publish({ status: 'connected', proactiveSend })
+        },
+        stop: () => Promise.resolve(),
+        deliver: (request) => {
+          delivered.push(request)
+          return Promise.resolve({
+            status: 'sent' as const,
+            platformMessageId: `synthetic-composer-${delivered.length}`,
+          })
+        },
+      }),
+  }
+  await f.runtime.registerAdapter('test:composer-fixture', contribution)
+  const connection = await f.runtime.createConnection({ adapterKey: contribution.descriptor.key })
+  const channel = f.runtime.core.createChannel({
+    connectionId: connection.id,
+    platformChannelId: 'synthetic-external-room',
+    kind: 'group',
+  })
+  const agent = f.runtime.core.createAgent({
+    displayName: '合成附件智能体',
+    persona: '',
+    model: { provider: 'synthetic-unused', model: 'unused' },
+  })
+  f.runtime.core.createBinding({ channelId: channel.id, agentId: agent.definition.id, triggerPolicy: 'always' })
+
+  return { f, delivered, connection, channel, agent }
 }
 
 describe('channel composer assets through the real Host API', () => {
@@ -382,62 +453,7 @@ describe('channel composer assets through the real Host API', () => {
   it.each(['image', 'file'] as const)(
     'rejects %s upload and send using the running adapter’s actual capability',
     async (partType) => {
-      const f = await fixture()
-      const delivered: PhysicalDeliveryRequest[] = []
-      const contribution: AdapterHostContributionV2 = {
-        apiVersion: 2,
-        descriptor: {
-          key: 'composer-fixture',
-          displayName: '合成附件平台',
-          description: 'Synthetic attachment capability fixture.',
-          provisioning: 'user-created',
-          aliasEditable: true,
-          channelDiscovery: 'adapter-observed',
-          channelKinds: ['group'],
-          activities: [],
-          features: {},
-          diagnostics: { receive: true, send: true },
-          configSchema: { type: 'object', dict: {} },
-        },
-        create: (host) =>
-          Promise.resolve({
-            capabilities: {
-              outbound: {
-                text: true,
-                mentions: false,
-                images: partType !== 'image',
-                files: partType !== 'file',
-                audio: false,
-                replies: false,
-                mixedContent: true,
-                proactiveSend: true,
-              },
-              activities: {},
-            },
-            start: async () => {
-              await host.account.report({ platformUserId: 'synthetic-composer-account', observedAt: Date.now() })
-              host.diagnostics.publish({ status: 'connected', proactiveSend: true })
-            },
-            stop: () => Promise.resolve(),
-            deliver: (request) => {
-              delivered.push(request)
-              return Promise.resolve({ status: 'sent' as const, platformMessageId: 'synthetic-composer-delivery' })
-            },
-          }),
-      }
-      await f.runtime.registerAdapter('test:composer-fixture', contribution)
-      const connection = await f.runtime.createConnection({ adapterKey: contribution.descriptor.key })
-      const channel = f.runtime.core.createChannel({
-        connectionId: connection.id,
-        platformChannelId: 'synthetic-external-room',
-        kind: 'group',
-      })
-      const agent = f.runtime.core.createAgent({
-        displayName: '合成附件智能体',
-        persona: '',
-        model: { provider: 'synthetic-unused', model: 'unused' },
-      })
-      f.runtime.core.createBinding({ channelId: channel.id, agentId: agent.definition.id, triggerPolicy: 'always' })
+      const { f, delivered, connection, channel } = await externalFixture(partType)
       expect(f.runtime.connectionCapabilities(connection.id)?.outbound).toMatchObject({
         proactiveSend: true,
         [partType === 'image' ? 'images' : 'files']: false,
@@ -459,4 +475,130 @@ describe('channel composer assets through the real Host API', () => {
       expect(f.database.db.select().from(assetOccurrences).all()).toEqual([])
     },
   )
+})
+
+describe('external console audiences through the real Host API', () => {
+  it('stores and admits a private attachment without platform permissions and never treats its text as a command', async () => {
+    const { f, channel, delivered, agent } = await externalFixture('file', false)
+    const { runtime } = f
+    const open = vi.spyOn(runtime.sessions, 'createSession').mockResolvedValue('synthetic-session')
+    vi.spyOn(runtime.sessions, 'admissionMode').mockReturnValue('followup')
+    vi.spyOn(runtime.sessions, 'sessionStatus').mockReturnValue('idle')
+    const admit = vi.spyOn(runtime.sessions, 'admit').mockResolvedValue({ dshMessageId: 'synthetic-message' })
+    const facts: unknown[] = []
+    const unsubscribe = runtime.channels.subscribeFacts((fact) => facts.push(projectChannelFact(runtime, fact)))
+    const upload = await fetch(f.assetUrl(channel.id), {
+      method: 'POST',
+      headers: { 'x-console-audience': 'agent-only', 'x-file-name': encodeURIComponent('内部示例.txt') },
+      body: new Uint8Array(textFile),
+    })
+    expect(upload.status).toBe(200)
+    const { assetId } = HostApiContracts.uploadChannelAsset.parseResponse(await upload.json())
+    const parts = [
+      { type: 'text' as const, text: '/help 合成内部说明' },
+      { type: 'file' as const, assetId, name: '内部示例.txt' },
+    ]
+    await expectError(await f.send(channel.id, parts, { audience: 'channel-only' }), 400)
+    await expectError(await f.send(channel.id, [parts[0]!], { audience: 'channel-only' }), 400)
+    await expectError(await f.send(f.channel.id, [parts[0]!], { audience: 'agent-only' }), 400)
+    await expectError(
+      await f.send(channel.id, parts, {
+        audience: 'agent-only',
+        senderMemberId: ChannelMemberIdSchema.parse('mbr_FIXTURE'),
+      }),
+      400,
+    )
+    await expectError(
+      await f.send(channel.id, [{ type: 'file', assetId: (await f.upload(f.channel.id, png, '别处.png')).assetId }], {
+        audience: 'agent-only',
+      }),
+      400,
+    )
+    for (const inserted of [true, false]) {
+      const response = await f.send(channel.id, parts, { audience: 'agent-only', clientEventId: 'private-request' })
+      expect(response.status, await response.clone().text()).toBe(200)
+      expect(HostApiContracts.sendChannelMessage.parseResponse(await response.json())).toMatchObject({ inserted })
+    }
+    unsubscribe()
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(admit).toHaveBeenCalledTimes(1)
+    expect(admit.mock.calls[0]?.[0]).toMatchObject({ replyRequired: false, events: [{ parts }] })
+    expect(delivered).toEqual([])
+    const messages = await f.history(channel.id)
+    expect(messages).toMatchObject([{ role: 'system', origin: 'admin-console', audience: 'agent-only', parts }])
+    expect(facts).toEqual(messages)
+    const repository = runtime.repository
+    const episode = repository.getActiveEpisode(channel.id, agent.definition.id)!
+    const event = admit.mock.calls[0]![0].events[0]!
+    expect(
+      turnTriggerOf(
+        {
+          repository,
+          internalConnectionId: runtime.internalConnectionId,
+          isAdministrator: () => false,
+          platformUserId: () => undefined,
+        },
+        episode.id,
+        { kind: 'channel-event', eventId: event.id },
+      ).requester.kind,
+    ).toBe('admin')
+    const [entry] = repository.listEpisodeHistory(episode.id)
+    expect(entry?.parts).toEqual(parts)
+    expect(historyEntryLine(repository, entry!)).toContain('管理员内部消息')
+    expect(historyEntrySenderDescription(repository, entry!)).toContain('未发到频道')
+    expect(repository.searchChannelHistory(channel.id, '内部说明')).toHaveLength(1)
+    expect(repository.listChannelHistory(channel.id, { viewer: 'extension' })).toEqual([])
+    expect(repository.searchChannelHistory(channel.id, '内部说明', { viewer: 'extension' })).toEqual([])
+    expect(f.database.db.select().from(assetOccurrences).all()).toMatchObject([{ assetId }])
+  })
+
+  it('keeps isolated deliveries and receipts in the management timeline only, before pagination and quote lookup', async () => {
+    const { f, channel, delivered, agent } = await externalFixture('file')
+    const { runtime } = f
+    const notify = vi.spyOn(runtime.sessions, 'notifyConsoleOutbound')
+    const open = vi.spyOn(runtime.sessions, 'createSession')
+    const facts: unknown[] = []
+    const unsubscribe = runtime.channels.subscribeFacts((fact) => facts.push(projectChannelFact(runtime, fact)))
+    const { assetId } = await f.upload(channel.id, png, '仅群聊.png')
+    const parts = [
+      { type: 'text' as const, text: '/help 群内独享' },
+      { type: 'image' as const, assetId },
+    ]
+    const request = { audience: 'channel-only' as const, clientEventId: 'isolated-request' }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await f.send(channel.id, parts, request)
+      expect(response.status, await response.clone().text()).toBe(200)
+    }
+    unsubscribe()
+    expect(open).not.toHaveBeenCalled()
+    expect(notify).not.toHaveBeenCalled()
+    expect(runtime.repository.getActiveEpisode(channel.id, agent.definition.id)).toBeUndefined()
+    expect(delivered).toMatchObject([{ parts }])
+    const messages = await f.history(channel.id)
+    expect(messages).toMatchObject([
+      { role: 'agent', origin: 'admin-console', audience: 'channel-only', deliveryState: 'sent', parts },
+    ])
+    expect(messages[0]?.extensionNotice).toBeUndefined()
+    expect(facts.at(-1)).toEqual(messages[0])
+    const history = runtime.repository
+    const [entry] = history.listChannelHistory(channel.id, { viewer: 'console', limit: 1 })
+    expect(entry?.parts).toEqual(parts)
+    expect(history.listChannelHistory(channel.id)).toEqual([])
+    expect(history.searchChannelHistory(channel.id, '群内独享')).toEqual([])
+    expect(history.getChannelHistoryEntryByLogicalMessageId(channel.id, entry!.logicalMessageId)).toBeUndefined()
+    expect(history.findOutboundByLogicalMessageId(channel.id, entry!.logicalMessageId)).toBeUndefined()
+    expect(history.listChannelHistory(channel.id, { viewer: 'extension' })).toEqual([])
+    history.expireBrowserAssets(Date.now() + DAY, channel.id)
+    expect(history.canAccessAsset(assetId, channel.id)).toBe(false)
+    expect(history.canAccessAsset(assetId, channel.id, 'adapter')).toBe(true)
+    expect((await fetch(f.assetUrl(channel.id, assetId))).status).toBe(200)
+    // Posting the same content separately to the agent is an independent, visible occurrence.
+    vi.spyOn(runtime.sessions, 'createSession').mockResolvedValue('synthetic-session')
+    vi.spyOn(runtime.sessions, 'admissionMode').mockReturnValue('followup')
+    vi.spyOn(runtime.sessions, 'sessionStatus').mockReturnValue('idle')
+    vi.spyOn(runtime.sessions, 'admit').mockResolvedValue({ dshMessageId: 'synthetic-message' })
+    expect((await f.send(channel.id, [parts[1]!], { audience: 'agent-only' })).status).toBe(200)
+    expect(history.canAccessAsset(assetId, channel.id)).toBe(true)
+    expect(history.listChannelHistory(channel.id, { limit: 1 })[0]?.parts).toEqual([parts[1]])
+  })
 })
