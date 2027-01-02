@@ -221,8 +221,7 @@
   box-shadow: var(--sh-1);
 }
 
-.personaEditorBar,
-.personaEditorFoot {
+.personaEditorBar {
   display: flex;
   align-items: center;
   gap: var(--s-2);
@@ -230,10 +229,6 @@
 
 .personaEditorBar > :first-child {
   flex: 1;
-}
-
-.personaEditorFoot {
-  justify-content: flex-end;
 }
 
 /* Full screen lifts the editor's own height cap so long personas read as a document. */

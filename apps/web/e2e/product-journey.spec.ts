@@ -1442,7 +1442,7 @@ test('external channel exposes processing feedback and per-event trigger control
 test('channel context controls and intelligent-agent deletion are guarded and remain usable while running', async ({
   page,
   request,
-}) => {
+}, testInfo) => {
   const failures = installRuntimeFailureGate(page)
   const baseResponse = await request.get('/api/snapshot')
   expect(baseResponse.ok()).toBe(true)
@@ -1747,6 +1747,15 @@ test('channel context controls and intelligent-agent deletion are guarded and re
   const promptSheet = page.getByRole('dialog', { name: '「上下文旅程频道」的说明与笔记' })
   const promptEditor = promptSheet.getByRole('textbox', { name: '频道说明' })
   await expect(promptEditor).toContainText('本频道只讨论旅程测试。')
+  await promptSheet.getByRole('button', { name: '引用', exact: true }).click()
+  const references = page.getByRole('dialog', { name: '插入引用' })
+  await references.getByRole('button', { name: '频道', exact: true }).click()
+  await references.getByRole('textbox', { name: '搜索频道' }).fill('上下文旅程')
+  await expect(references.getByRole('option', { name: /上下文旅程频道/u })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('channel-reference.png'), animations: 'disabled' })
+  await page.keyboard.press('Escape')
+  await expect(references).toBeHidden()
+  await expect(promptSheet).toBeVisible()
   await promptSheet.getByText('之前的版本 1').click()
   await promptSheet.getByRole('button', { name: '恢复', exact: true }).click()
   await expect(promptEditor).toContainText('最早的旅程说明。')
