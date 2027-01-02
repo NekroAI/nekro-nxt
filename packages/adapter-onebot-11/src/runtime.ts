@@ -783,22 +783,33 @@ export class OneBot11Runtime implements AdapterConnectionRuntime {
     const now = this.#context.now()
     const messageType = textValue(event['message_type'])
     const groupId = oneBotStringId(event['group_id'])
-    const userId = oneBotStringId(event['user_id']) ?? oneBotStringId(oneBotObject(event['sender'])?.['user_id'])
+    const sender = oneBotObject(event['sender'])
+    const senderId = oneBotStringId(sender?.['user_id'])
+    const userId = oneBotStringId(event['user_id']) ?? senderId
     const platformMessageId = oneBotStringId(event['message_id'])
     if (!userId || !platformMessageId || (messageType !== 'group' && messageType !== 'private')) return
     const platformChannelId = messageType === 'group' && groupId ? `group:${groupId}` : `private:${userId}`
+    // A temporary private session can carry a source group and a group card. Prefer the peer's own nickname.
+    const nickname = compactNoticeText(sender?.['nickname'])
+    const card = compactNoticeText(sender?.['card'])
+    let displayName = card ?? nickname
+    let channelName = compactNoticeText(event['group_name'])
+    if (messageType === 'private') {
+      const isPeer = userId !== this.#requireClient().accountId && userId !== oneBotStringId(event['self_id'])
+      const senderMatches = !senderId || senderId === userId
+      displayName = senderMatches ? nickname : undefined
+      // Inbound events share a queue. Bound the nickname lookup before falling back to the source group's card.
+      if (isPeer && !displayName) displayName = await this.#lookupNickname(userId, { timeoutMs: 1_000 })
+      if (senderMatches) displayName ??= card
+      channelName = isPeer ? displayName : undefined
+    }
     const channelId = await this.#context.channels.ensure({
       platformChannelId,
       kind: messageType === 'group' ? 'group' : 'direct',
-      ...(messageType === 'group' && compactNoticeText(event['group_name'])
-        ? { displayName: compactNoticeText(event['group_name'])! }
-        : {}),
+      ...(channelName ? { displayName: channelName } : {}),
       observedAt: now,
     })
     if (messageType === 'private' && groupId) await this.#context.state.save(`private-source/${channelId}`, { groupId })
-    const sender = oneBotObject(event['sender'])
-    // QQ allows whitespace-only cards; the host rejects blank names, which would drop the whole message.
-    const displayName = compactNoticeText(sender?.['card']) ?? compactNoticeText(sender?.['nickname'])
     const senderMemberId = await this.#context.members.ensure({
       channelId,
       platformUserId: userId,
@@ -1250,19 +1261,6 @@ export class OneBot11Runtime implements AdapterConnectionRuntime {
     const directPeerId = userId ?? operatorId ?? senderId
     const channelPlatformId = groupId ? `group:${groupId}` : directPeerId ? `private:${directPeerId}` : undefined
     if (!channelPlatformId) return
-    const channelId = await this.#context.channels.ensure({
-      platformChannelId: channelPlatformId,
-      kind: groupId ? 'group' : 'direct',
-      observedAt: now,
-    })
-    if (activityKey === 'channel-name-changed') {
-      const name =
-        compactNoticeText(event['name_new']) ??
-        compactNoticeText(event['group_name']) ??
-        compactNoticeText(event['name'])
-      if (name) await this.#context.channels.updateDisplayName(channelId, name)
-    }
-
     const displayHints = new Map<string, string>()
     const operatorNickname = compactNoticeText(event['operator_nick'])
     const cardNew = compactNoticeText(event['card_new'])
@@ -1271,15 +1269,43 @@ export class OneBot11Runtime implements AdapterConnectionRuntime {
     const participantPlatformIds = [
       ...new Set([userId, operatorId, senderId, targetId].filter((id) => id !== undefined)),
     ]
+    // The first event in a private chat may be a notice. Reuse its member lookup for the channel title.
+    const memberNames = new Map(
+      await Promise.all(
+        participantPlatformIds.map(
+          async (id) => [id, displayHints.get(id) ?? (await this.#noticeMemberName(id, groupId))] as const,
+        ),
+      ),
+    )
+    // An operator alone can identify the event's actor, but not the private chat's peer.
+    const peerName =
+      !groupId && userId && userId !== this.#requireClient().accountId && userId !== oneBotStringId(event['self_id'])
+        ? memberNames.get(userId)
+        : undefined
+    const channelId = await this.#context.channels.ensure({
+      platformChannelId: channelPlatformId,
+      kind: groupId ? 'group' : 'direct',
+      ...(peerName ? { displayName: peerName } : {}),
+      observedAt: now,
+    })
+    if (groupId && activityKey === 'channel-name-changed') {
+      const name =
+        compactNoticeText(event['name_new']) ??
+        compactNoticeText(event['group_name']) ??
+        compactNoticeText(event['name'])
+      if (name) await this.#context.channels.updateDisplayName(channelId, name)
+    }
+
     const participantMembers = new Map<string, ChannelMemberId>()
     await Promise.all(
       participantPlatformIds.map(async (platformUserId) => {
-        const memberId = await this.#ensureNoticeMember(
+        const displayName = memberNames.get(platformUserId)
+        const memberId = await this.#context.members.ensure({
           channelId,
           platformUserId,
-          groupId,
-          displayHints.get(platformUserId),
-        )
+          ...(displayName ? { displayName } : {}),
+          observedAt: this.#context.now(),
+        })
         participantMembers.set(platformUserId, memberId)
       }),
     )
@@ -1500,14 +1526,8 @@ export class OneBot11Runtime implements AdapterConnectionRuntime {
     })
   }
 
-  async #ensureNoticeMember(
-    channelId: ChannelId,
-    platformUserId: string,
-    groupId: string | undefined,
-    displayHint: string | undefined,
-  ): Promise<ChannelMemberId> {
-    let displayName = displayHint
-    if (!displayName && groupId) {
+  async #noticeMemberName(platformUserId: string, groupId: string | undefined): Promise<string | undefined> {
+    if (groupId) {
       try {
         const info = oneBotObject(
           await this.#requireClient().call('get_group_member_info', {
@@ -1516,27 +1536,29 @@ export class OneBot11Runtime implements AdapterConnectionRuntime {
             no_cache: true,
           }),
         )
-        displayName = compactNoticeText(info?.['card']) ?? compactNoticeText(info?.['nickname'])
+        const displayName = compactNoticeText(info?.['card']) ?? compactNoticeText(info?.['nickname'])
+        if (displayName) return displayName
       } catch {
         // A member may already have left the group; fall back to stranger info below.
       }
     }
-    if (!displayName) {
-      try {
-        const info = oneBotObject(
-          await this.#requireClient().call('get_stranger_info', { user_id: platformUserId, no_cache: false }),
-        )
-        displayName = compactNoticeText(info?.['nickname'])
-      } catch {
-        // Existing Host member observations can still supply a display name.
-      }
+    return this.#lookupNickname(platformUserId)
+  }
+
+  async #lookupNickname(
+    platformUserId: string,
+    options: { readonly timeoutMs?: number } = {},
+  ): Promise<string | undefined> {
+    try {
+      const info = oneBotObject(
+        await this.#requireClient().call('get_stranger_info', { user_id: platformUserId, no_cache: false }, options),
+      )
+      const id = oneBotStringId(info?.['user_id'])
+      return id && id !== platformUserId ? undefined : compactNoticeText(info?.['nickname'])
+    } catch {
+      // Missing profile data must not prevent delivery or clear the last observed name.
+      return undefined
     }
-    return this.#context.members.ensure({
-      channelId,
-      platformUserId,
-      ...(displayName ? { displayName } : {}),
-      observedAt: this.#context.now(),
-    })
   }
 
   /** Asks the protocol endpoint for a file's download address when the segment only carries its id. */

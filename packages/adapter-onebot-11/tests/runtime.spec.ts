@@ -1,6 +1,6 @@
 import { WebSocketServer, type RawData } from 'ws'
 import { readFile } from 'node:fs/promises'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
   AssetIdSchema,
@@ -795,6 +795,79 @@ describe('OneBot 11 normalized inbound', () => {
         expect.objectContaining({ type: 'rich', kind: 'file', summary: '文件（2.0 KiB）：协议端没有提供下载地址。' }),
       ])
       expect(fake.events[0]!.assetOccurrences).toEqual([{ partIndex: 0, assetId: 'ast_TEST1' }])
+    } finally {
+      await runtime.stop()
+    }
+  })
+
+  it('names private channels from the peer, including temporary sessions and notices, without naming groups after senders', async () => {
+    const lookups: string[] = []
+    const protocol = await protocolEndpoint((request) => {
+      if (request['action'] !== 'get_stranger_info') return undefined
+      const userId = String(RequestSchema.parse(request['params'])['user_id'])
+      lookups.push(userId)
+      if (['missing', 'card-fallback', 'mismatched'].includes(userId)) return { status: 'failed', retcode: 100 }
+      return { status: 'ok', retcode: 0, data: { user_id: userId, nickname: '  来访者  ' } }
+    })
+    const fake = createFakeContext()
+    const ensure = vi.spyOn(fake.context.channels, 'ensure')
+    const runtime = new OneBot11Runtime({
+      context: fake.context,
+      config: { endpoint: protocol.endpoint, capturePokeEvents: true, captureMessageReactionEvents: false },
+    })
+    try {
+      await runtime.start()
+      await waitFor(() => fake.diagnostics.some(({ status }) => status === 'connected'))
+      const socket = [...protocol.server.clients][0]!
+      const send = (userId: string, fields: Record<string, unknown>) =>
+        socket.send(
+          JSON.stringify({
+            post_type: 'message',
+            message_type: 'private',
+            user_id: userId,
+            message_id: `inbound-${userId}`,
+            message: [{ type: 'text', data: { text: '你好' } }],
+            ...fields,
+          }),
+        )
+      send('peer', { sender: { nickname: '  小木  ' } })
+      send('temporary', { group_id: 'group', group_name: '来源群', sender: { card: '群名片', nickname: '小林' } })
+      send('card-only', { group_id: 'group', sender: { card: '群名片' } })
+      send('card-fallback', { group_id: 'group', sender: { user_id: 'card-fallback', card: '  小岚  ' } })
+      send('mismatched', { group_id: 'group', sender: { user_id: '91001', card: '机器人名片' } })
+      send('lookup', { sender: { nickname: '　' } })
+      send('missing', {})
+      send('91001', { sender: { nickname: '机器人账号' } })
+      send('other', { sender: { user_id: '91001', nickname: '机器人账号' } })
+      send('member', { message_type: 'group', group_id: 'group', group_name: '讨论组', sender: { nickname: '小明' } })
+      socket.send(
+        JSON.stringify({ post_type: 'notice', notice_type: 'friend_recall', user_id: 'visitor', message_id: 'old' }),
+      )
+      socket.send(
+        JSON.stringify({
+          post_type: 'notice',
+          notice_type: 'friend_recall',
+          operator_id: 'operator',
+          operator_nick: '操作者',
+          message_id: 'other',
+        }),
+      )
+      await waitFor(() => fake.events.length === 12)
+      expect(ensure.mock.calls.map(([input]) => [input.platformChannelId, input.displayName])).toEqual([
+        ['private:peer', '小木'],
+        ['private:temporary', '小林'],
+        ['private:card-only', '来访者'],
+        ['private:card-fallback', '小岚'],
+        ['private:mismatched', undefined],
+        ['private:lookup', '来访者'],
+        ['private:missing', undefined],
+        ['private:91001', undefined],
+        ['private:other', '来访者'],
+        ['group:group', '讨论组'],
+        ['private:visitor', '来访者'],
+        ['private:operator', undefined],
+      ])
+      expect(lookups).toEqual(['card-only', 'card-fallback', 'mismatched', 'lookup', 'missing', 'other', 'visitor'])
     } finally {
       await runtime.stop()
     }
