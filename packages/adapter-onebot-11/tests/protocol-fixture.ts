@@ -33,24 +33,30 @@ export async function createOneBotProtocolFixture(options: { readonly accountId?
     })
   })
   let count = 0
+  const emitMessage = (fields: Record<string, unknown>) => {
+    const message = JSON.stringify({
+      post_type: 'message',
+      message_id: `fixture-message-${++count}`,
+      time: Math.floor(Date.now() / 1000),
+      message: [{ type: 'text', data: { text: '虚构的频道名称验收消息' } }],
+      ...fields,
+    })
+    for (const socket of server.clients) socket.send(message)
+  }
   return {
     endpoint: `ws://127.0.0.1:${address.port}`,
     authorizations,
     emit(group: string, name: string) {
-      for (const socket of server.clients)
-        socket.send(
-          JSON.stringify({
-            post_type: 'message',
-            message_type: 'group',
-            group_id: group,
-            group_name: name,
-            user_id: '81999',
-            message_id: `fixture-message-${++count}`,
-            sender: { nickname: '虚构成员' },
-            time: Math.floor(Date.now() / 1000),
-            message: [{ type: 'text', data: { text: '虚构的频道名称验收消息' } }],
-          }),
-        )
+      emitMessage({
+        message_type: 'group',
+        group_id: group,
+        group_name: name,
+        user_id: '81999',
+        sender: { nickname: '虚构成员' },
+      })
+    },
+    emitPrivate(userId: string, nickname?: string) {
+      emitMessage({ message_type: 'private', user_id: userId, sender: { user_id: userId, nickname } })
     },
     async stop() {
       for (const socket of server.clients) socket.terminate()
