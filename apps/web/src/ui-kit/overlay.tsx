@@ -660,6 +660,10 @@ export function Popover({
   open,
   onOpenChange,
   align = 'end',
+  side = 'bottom',
+  anchor,
+  onOpenAutoFocus,
+  onCloseAutoFocus,
   className,
   children,
 }: {
@@ -668,16 +672,26 @@ export function Popover({
   readonly open?: boolean
   readonly onOpenChange?: (open: boolean) => void
   readonly align?: 'start' | 'center' | 'end'
+  readonly side?: 'top' | 'bottom'
+  /** An editor can anchor suggestions to the caret while the trigger stays in its toolbar. */
+  readonly anchor?: Range
+  readonly onOpenAutoFocus?: (event: Event) => void
+  readonly onCloseAutoFocus?: (event: Event) => void
   readonly className?: string
   readonly children: ReactNode
 }) {
   return (
     <RadixPopover.Root {...(open === undefined ? {} : { open })} {...(onOpenChange ? { onOpenChange } : {})}>
+      {anchor && <RadixPopover.Anchor virtualRef={{ current: anchor }} />}
       <RadixPopover.Trigger asChild>{trigger}</RadixPopover.Trigger>
       <RadixPopover.Portal>
         <RadixPopover.Content
           className={[styles.popover, className].filter(Boolean).join(' ')}
           align={align}
+          side={side}
+          {...(anchor ? { updatePositionStrategy: 'always', hideWhenDetached: true } : {})}
+          {...(onOpenAutoFocus ? { onOpenAutoFocus } : {})}
+          {...(onCloseAutoFocus ? { onCloseAutoFocus } : {})}
           sideOffset={6}
           collisionPadding={12}
           aria-label={label}

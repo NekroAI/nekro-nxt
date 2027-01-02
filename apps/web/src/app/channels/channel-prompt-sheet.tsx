@@ -207,7 +207,7 @@ export function ChannelPromptSheet({
                 {...(agentId === undefined ? {} : { currentAgentId: agentId })}
                 label="频道说明"
                 labelHidden
-                description="输入 @ 可以引用成员、频道或扩展"
+                description="在行首或空格后输入 @ 可引用成员、频道或扩展"
                 placeholder="例如：本群讨论开源项目，回答附代码示例，不发广告。"
                 onChange={(next, plainText) => {
                   setInstructions(next)

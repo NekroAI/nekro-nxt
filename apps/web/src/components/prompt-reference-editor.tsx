@@ -16,21 +16,21 @@ import {
   $isLineBreakNode,
   $isRangeSelection,
   $isTextNode,
+  $setSelection,
   COMMAND_PRIORITY_HIGH,
   DecoratorNode,
-  KEY_ARROW_DOWN_COMMAND,
-  KEY_ARROW_UP_COMMAND,
+  HISTORY_PUSH_TAG,
   KEY_BACKSPACE_COMMAND,
-  KEY_ENTER_COMMAND,
+  KEY_DOWN_COMMAND,
   KEY_ESCAPE_COMMAND,
-  KEY_TAB_COMMAND,
   type EditorState,
   type LexicalNode,
   type NodeKey,
+  type RangeSelection,
   type SerializedLexicalNode,
   type Spread,
 } from 'lexical'
-import { Hash, PackageOpen, UserRound } from 'lucide-react'
+import { AtSign, Hash, PackageOpen, Search, UserRound } from 'lucide-react'
 import {
   createContext,
   useCallback,
@@ -41,7 +41,7 @@ import {
   useRef,
   useState,
   type ReactElement,
-  type RefObject,
+  type ReactNode,
 } from 'react'
 import {
   ChannelIdSchema,
@@ -54,11 +54,17 @@ import {
   type PromptSegment,
 } from '@nekro-nxt/contracts'
 import { useProductStore } from '../product-runtime.js'
-import { Pressable, Tooltip } from '../ui-kit/index.js'
+import { IconButton, Input, Popover, Pressable, Tooltip } from '../ui-kit/index.js'
+import {
+  unnamedMember,
+  useReferenceCandidates,
+  type Candidate,
+  type ReferenceCategory,
+  type ReferenceKind,
+} from './prompt-reference-candidates.js'
 import styles from './prompt-reference-editor.module.css'
 
 type ReferenceSegment = Extract<PromptSegment, { type: 'reference' }>
-type ReferenceKind = ReferenceSegment['kind']
 type PlatformUser = HostApiResponse<'listPlatformUsers'>['items'][number]
 
 type SerializedReferenceNode = Spread<
@@ -253,293 +259,324 @@ const documentFromEditorState = (state: EditorState): PromptDocumentV1 =>
     return normalizePromptDocument({ version: 1, segments })
   })
 
-interface Candidate {
-  readonly kind: ReferenceKind
-  readonly targetId: string
-  readonly label: string
-  readonly detail: string
-}
+const referenceTypes = [
+  { kind: 'all', label: '全部' },
+  { kind: 'platform-user', label: '成员' },
+  { kind: 'channel', label: '频道' },
+  { kind: 'extension', label: '扩展' },
+] as const
 
-interface TriggerState {
-  readonly nodeKey: NodeKey
-  readonly start: number
-  readonly length: number
+interface Picker {
   readonly query: string
-  readonly top: number
-  readonly left: number
-  readonly originX: number
-  readonly placement: 'above' | 'below'
+  readonly selection: RangeSelection | null
+  /** Keyboard completion follows the caret. The toolbar opens the same list next to the button. */
+  readonly anchor: Range | null
+  readonly category: ReferenceCategory
 }
 
-const REFERENCE_MENU_ESTIMATED_HEIGHT = 334
-const REFERENCE_MENU_GAP = 6
-const REFERENCE_MENU_VIEWPORT_MARGIN = 8
+/** Keep @ inside ordinary text literal. Only replace the trigger and query, never the preceding space. */
+function $typedReference(selection: RangeSelection): Picker | null {
+  if (!selection.isCollapsed()) return null
+  const node = selection.anchor.getNode()
+  if (!$isTextNode(node)) return null
+  const offset = selection.anchor.offset
+  const match = /(?:^|\s)[@＠]([^\s@＠]{0,80})$/u.exec(node.getTextContent().slice(0, offset))
+  const dom = window.getSelection()
+  if (!match || !dom?.rangeCount) return null
+  const query = match[1] ?? ''
+  const replacement = selection.clone()
+  replacement.anchor.set(node.getKey(), offset - 1 - query.length, 'text')
+  return { selection: replacement, anchor: dom.getRangeAt(0).cloneRange(), category: 'all', query }
+}
 
 function EditorController({
   value,
   onChange,
-  wrapperRef,
-  candidates,
-  category,
-  setCategory,
-  setQuery,
+  footer,
 }: {
   readonly value: PromptDocumentV1
   readonly onChange: (document: PromptDocumentV1, plainText: string) => void
-  readonly wrapperRef: RefObject<HTMLDivElement>
-  readonly candidates: readonly Candidate[]
-  readonly category: 'all' | ReferenceKind
-  readonly setCategory: (category: 'all' | ReferenceKind) => void
-  readonly setQuery: (query: string) => void
+  readonly footer: ReactNode
 }) {
   const [editor] = useLexicalComposerContext()
-  const [trigger, setTrigger] = useState<TriggerState | null>(null)
-  const [activeIndex, setActiveIndex] = useState(0)
-  const composing = useRef(false)
+  const { currentAgentId } = useContext(ReferenceResolutionContext)
+  const [picker, setPicker] = useState<Picker | null>(null)
+  const category = picker?.category ?? null
+  const query = picker?.query ?? ''
+  const { candidates, pending, notice } = useReferenceCandidates(category, query, currentAgentId)
+  const lastSelection = useRef<RangeSelection | null>(null)
   const lastEmitted = useRef(JSON.stringify(value))
-
-  const inspectTrigger = useCallback(
-    (state: EditorState) => {
-      state.read(() => {
-        const selection = $getSelection()
-        if (!$isRangeSelection(selection) || !selection.isCollapsed() || composing.current) {
-          setTrigger(null)
-          return
-        }
-        const node = selection.anchor.getNode()
-        if (!$isTextNode(node)) {
-          setTrigger(null)
-          return
-        }
-        const offset = selection.anchor.offset
-        const before = node.getTextContent().slice(0, offset)
-        const match = /(?:^|\s)@([^\s@]*)$/u.exec(before)
-        if (!match) {
-          setTrigger(null)
-          return
-        }
-        const wrapper = wrapperRef.current
-        const domSelection = window.getSelection()
-        if (!wrapper || !domSelection || domSelection.rangeCount === 0) return
-        const range = domSelection.getRangeAt(0).cloneRange()
-        const rect = range.getBoundingClientRect()
-        const wrapperRect = wrapper.getBoundingClientRect()
-        const query = match[1] ?? ''
-        const viewportHeight = window.innerHeight
-        const menuHeight = Math.min(
-          REFERENCE_MENU_ESTIMATED_HEIGHT,
-          Math.max(0, viewportHeight - REFERENCE_MENU_VIEWPORT_MARGIN * 2),
-        )
-        const hasRoomBelow =
-          rect.bottom + REFERENCE_MENU_GAP + menuHeight <= viewportHeight - REFERENCE_MENU_VIEWPORT_MARGIN
-        const preferredViewportTop = hasRoomBelow
-          ? rect.bottom + REFERENCE_MENU_GAP
-          : rect.top - REFERENCE_MENU_GAP - menuHeight
-        const viewportTop = Math.max(
-          REFERENCE_MENU_VIEWPORT_MARGIN,
-          Math.min(preferredViewportTop, viewportHeight - REFERENCE_MENU_VIEWPORT_MARGIN - menuHeight),
-        )
-        const left = Math.max(8, Math.min(rect.left - wrapperRect.left, wrapperRect.width - 320))
-        const menuWidth = Math.min(360, Math.max(0, wrapperRect.width - 16))
-        setTrigger({
-          nodeKey: node.getKey(),
-          start: offset - query.length - 1,
-          length: query.length + 1,
-          query,
-          top: viewportTop - wrapperRect.top,
-          left,
-          originX: Math.max(16, Math.min(rect.left - wrapperRect.left - left, Math.max(16, menuWidth - 16))),
-          placement: hasRoomBelow ? 'below' : 'above',
-        })
-        setQuery(query)
-      })
-    },
-    [setQuery, wrapperRef],
-  )
-
-  const choose = useCallback(
-    (candidate: Candidate) => {
-      if (!trigger) return
-      editor.update(() => {
-        const selection = $getSelection()
-        if (!$isRangeSelection(selection)) return
-        const node = selection.anchor.getNode()
-        if (!$isTextNode(node) || node.getKey() !== trigger.nodeKey) return
-        node.spliceText(trigger.start, trigger.length, '', true)
-        selection.insertNodes([
-          $createReferenceNode(createReferenceSegment(candidate.kind, candidate.targetId, candidate.label)),
-          $createTextNode(' '),
-        ])
-      })
-      setTrigger(null)
-    },
-    [editor, trigger],
-  )
+  // Member results can arrive after the user has already moved to a channel or extension.
+  const [highlighted, setHighlighted] = useState<Candidate>()
+  const activeIndex = highlighted
+    ? Math.max(
+        0,
+        candidates.findIndex((item) => item.kind === highlighted.kind && item.targetId === highlighted.targetId),
+      )
+    : 0
+  const listId = useId()
+  const activeId = candidates[activeIndex] ? `${listId}-${activeIndex}` : undefined
+  const composing = useRef(false)
+  const keepEditorFocus = useRef(false)
+  const search = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     const signature = JSON.stringify(value)
     if (signature === lastEmitted.current) return
     lastEmitted.current = signature
+    lastSelection.current = null
+    setPicker(null)
     editor.update(() => appendDocumentToRoot(value), { tag: 'external-prompt-document' })
   }, [editor, value])
 
-  useEffect(
-    () =>
-      mergeRegister(
-        editor.registerRootListener((root, previous) => {
-          previous?.removeEventListener('compositionstart', onCompositionStart)
-          previous?.removeEventListener('compositionend', onCompositionEnd)
-          root?.addEventListener('compositionstart', onCompositionStart)
-          root?.addEventListener('compositionend', onCompositionEnd)
-        }),
-        editor.registerCommand(
-          KEY_ARROW_DOWN_COMMAND,
-          (event) => {
-            if (!trigger || candidates.length === 0 || composing.current) return false
-            event?.preventDefault()
-            setActiveIndex((index) => (index + 1) % candidates.length)
-            return true
-          },
-          COMMAND_PRIORITY_HIGH,
-        ),
-        editor.registerCommand(
-          KEY_ARROW_UP_COMMAND,
-          (event) => {
-            if (!trigger || candidates.length === 0 || composing.current) return false
-            event?.preventDefault()
-            setActiveIndex((index) => (index - 1 + candidates.length) % candidates.length)
-            return true
-          },
-          COMMAND_PRIORITY_HIGH,
-        ),
-        editor.registerCommand(
-          KEY_ENTER_COMMAND,
-          (event) => {
-            if (!trigger || !candidates[activeIndex] || composing.current) return false
-            event?.preventDefault()
-            choose(candidates[activeIndex])
-            return true
-          },
-          COMMAND_PRIORITY_HIGH,
-        ),
-        editor.registerCommand(
-          KEY_TAB_COMMAND,
-          (event) => {
-            if (!trigger || !candidates[activeIndex] || composing.current) return false
-            event?.preventDefault()
-            choose(candidates[activeIndex])
-            return true
-          },
-          COMMAND_PRIORITY_HIGH,
-        ),
-        editor.registerCommand(
-          KEY_ESCAPE_COMMAND,
-          (event) => {
-            if (!trigger) return false
-            event?.preventDefault()
-            setTrigger(null)
-            return true
-          },
-          COMMAND_PRIORITY_HIGH,
-        ),
-        editor.registerCommand(
-          KEY_BACKSPACE_COMMAND,
-          () => {
-            const selection = $getSelection()
-            if (!$isRangeSelection(selection) || !selection.isCollapsed()) return false
-            const node = selection.anchor.getNode()
-            if (!$isTextNode(node) || selection.anchor.offset !== 0) return false
-            const previous = node.getPreviousSibling()
-            if (!$isReferenceNode(previous)) return false
-            previous.remove()
-            return true
-          },
-          COMMAND_PRIORITY_HIGH,
-        ),
+  useEffect(() => {
+    function inspect(state: EditorState, changed: boolean) {
+      state.read(() => {
+        const selection = $getSelection()
+        if (!$isRangeSelection(selection)) {
+          setPicker((current) => (current?.anchor ? null : current))
+          return
+        }
+        const moved = !lastSelection.current?.is(selection)
+        lastSelection.current = selection.clone()
+        if (!changed) {
+          if (moved) setPicker((current) => (current?.anchor ? null : current))
+          return
+        }
+        if (composing.current || editor.isComposing()) return
+        const next = $typedReference(selection)
+        setPicker((current) => (next?.anchor && current?.anchor ? { ...next, category: current.category } : next))
+      })
+    }
+    const start = () => {
+      composing.current = true
+    }
+    const end = () => {
+      composing.current = false
+      inspect(editor.getEditorState(), true)
+    }
+    return mergeRegister(
+      editor.registerRootListener((root, previous) => {
+        previous?.removeEventListener('compositionstart', start)
+        previous?.removeEventListener('compositionend', end)
+        root?.addEventListener('compositionstart', start)
+        root?.addEventListener('compositionend', end)
+      }),
+      editor.registerUpdateListener(({ editorState, dirtyElements, dirtyLeaves, tags }) => {
+        if (!tags.has('external-prompt-document')) inspect(editorState, dirtyElements.size > 0 || dirtyLeaves.size > 0)
+      }),
+      // The popover consumes Escape in the capture phase. Lexical would otherwise also blur the editor.
+      editor.registerCommand(KEY_ESCAPE_COMMAND, (event) => event.defaultPrevented, COMMAND_PRIORITY_HIGH),
+      editor.registerCommand(
+        KEY_BACKSPACE_COMMAND,
+        () => {
+          const selection = $getSelection()
+          if (!$isRangeSelection(selection) || !selection.isCollapsed()) return false
+          const node = selection.anchor.getNode()
+          if (!$isTextNode(node) || selection.anchor.offset !== 0) return false
+          const previous = node.getPreviousSibling()
+          if (!$isReferenceNode(previous)) return false
+          previous.remove()
+          return true
+        },
+        COMMAND_PRIORITY_HIGH,
       ),
-    [activeIndex, candidates, choose, editor, trigger],
+    )
+  }, [editor])
+
+  const choose = useCallback(
+    (candidate: Candidate) => {
+      if (!picker) return
+      keepEditorFocus.current = true
+      setPicker(null)
+      editor.update(
+        () => {
+          // Search owns DOM focus. Restore the Lexical range that was current before opening it.
+          const selection = picker.selection?.clone() ?? $getRoot().selectEnd()
+          $setSelection(selection)
+          selection.insertNodes([
+            $createReferenceNode(createReferenceSegment(candidate.kind, candidate.targetId, candidate.label)),
+            $createTextNode(' '),
+          ])
+        },
+        { tag: HISTORY_PUSH_TAG },
+      )
+    },
+    [editor, picker],
   )
 
-  useEffect(() => setActiveIndex(0), [category, trigger?.query])
+  useEffect(() => setHighlighted(undefined), [category, query])
+  useEffect(() => {
+    if (activeId) document.getElementById(activeId)?.scrollIntoView({ block: 'nearest' })
+  }, [activeId])
 
-  const onCompositionStart = (): void => {
-    composing.current = true
+  const navigate = useCallback(
+    (event: KeyboardEvent) => {
+      if (event.isComposing || composing.current || !candidates.length) return false
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const step = event.key === 'ArrowDown' ? 1 : -1
+        setHighlighted(candidates[(activeIndex + step + candidates.length) % candidates.length])
+      } else if ((event.key === 'Enter' || (event.key === 'Tab' && picker?.anchor)) && candidates[activeIndex]) {
+        choose(candidates[activeIndex])
+      } else return false
+      event.preventDefault()
+      return true
+    },
+    [activeIndex, candidates, choose, picker],
+  )
+
+  useEffect(() => {
+    if (!picker?.anchor) return
+    return editor.registerCommand(KEY_DOWN_COMMAND, navigate, COMMAND_PRIORITY_HIGH)
+  }, [editor, navigate, picker])
+
+  const browse = () => {
+    keepEditorFocus.current = false
+    setPicker({
+      anchor: null,
+      category: picker?.category ?? 'all',
+      query,
+      selection: picker?.selection ?? lastSelection.current,
+    })
   }
-  const onCompositionEnd = (): void => {
-    composing.current = false
-    inspectTrigger(editor.getEditorState())
-  }
+  const label = referenceTypes.find((item) => item.kind === category)?.label
+  const searchLabel = category === 'all' ? '搜索成员、频道或扩展' : `搜索${label}`
 
   return (
     <>
       <OnChangePlugin
         ignoreSelectionChange
+        ignoreHistoryMergeTagChange={false}
         onChange={(state, _editor, tags) => {
           if (!tags.has('external-prompt-document')) {
             const document = documentFromEditorState(state)
             lastEmitted.current = JSON.stringify(document)
             onChange(document, promptDocumentPlainText(document))
           }
-          inspectTrigger(state)
         }}
       />
-      {trigger ? (
-        <div
+      <div className={styles.toolbar}>
+        <Popover
+          label="插入引用"
+          align="start"
+          side={picker?.anchor ? 'bottom' : 'top'}
+          {...(picker?.anchor ? { anchor: picker.anchor } : {})}
           className={styles.referenceMenu}
-          style={{
-            top: trigger.top,
-            left: trigger.left,
-            transformOrigin: `${trigger.originX}px ${trigger.placement === 'below' ? 'top' : 'bottom'}`,
+          open={picker !== null}
+          onOpenChange={(open) => (open ? browse() : setPicker(null))}
+          onOpenAutoFocus={(event) => {
+            keepEditorFocus.current = Boolean(picker?.anchor)
+            event.preventDefault()
           }}
-          data-reference-menu-placement={trigger.placement}
-          role="listbox"
-          aria-label="可引用对象"
-          aria-activedescendant={candidates[activeIndex] ? `prompt-reference-${activeIndex}` : undefined}
-          onMouseDown={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => {
+            if (keepEditorFocus.current) event.preventDefault()
+          }}
+          trigger={
+            <IconButton
+              label="引用"
+              title="插入成员、频道或扩展"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                if (picker?.anchor) {
+                  event.preventDefault()
+                  browse()
+                }
+              }}
+            >
+              <AtSign size={18} aria-hidden />
+            </IconButton>
+          }
         >
-          <div className={styles.referenceCategories} aria-label="引用分类">
-            {(
-              [
-                ['all', '全部'],
-                ['platform-user', '用户'],
-                ['channel', '频道'],
-                ['extension', '扩展'],
-              ] as const
-            ).map(([key, label]) => (
-              <Pressable key={key} data-active={category === key ? '' : undefined} onClick={() => setCategory(key)}>
-                {label}
-              </Pressable>
-            ))}
-          </div>
-          <div className={styles.referenceOptions}>
-            {candidates.length > 0 ? (
-              candidates.map((candidate, index) => {
-                const Icon =
-                  candidate.kind === 'platform-user' ? UserRound : candidate.kind === 'channel' ? Hash : PackageOpen
-                return (
+          {picker ? (
+            <div className={styles.results}>
+              <div
+                className={styles.referenceCategories}
+                role="group"
+                aria-label="引用分类"
+                onMouseDown={(event) => event.preventDefault()}
+              >
+                {referenceTypes.map(({ kind, label }) => (
                   <Pressable
-                    id={`prompt-reference-${index}`}
-                    role="option"
-                    aria-selected={activeIndex === index}
-                    data-active={activeIndex === index ? '' : undefined}
-                    key={`${candidate.kind}:${candidate.targetId}`}
-                    onMouseEnter={() => setActiveIndex(index)}
-                    onClick={() => choose(candidate)}
+                    key={kind}
+                    aria-pressed={category === kind}
+                    onClick={() => {
+                      setPicker({ ...picker, category: kind })
+                      search.current?.focus()
+                    }}
                   >
-                    <Icon size={15} aria-hidden="true" />
-                    <span>
-                      <strong>{candidate.label}</strong>
-                      <small>{candidate.detail}</small>
-                    </span>
+                    {label}
                   </Pressable>
-                )
-              })
-            ) : (
-              <p>没有匹配的可引用对象。</p>
-            )}
-          </div>
-        </div>
-      ) : null}
+                ))}
+              </div>
+              {!picker.anchor && (
+                <div className={styles.search}>
+                  <Search size={15} aria-hidden />
+                  <Input
+                    bare
+                    autoFocus
+                    ref={search}
+                    autoComplete="off"
+                    maxLength={80}
+                    aria-label={searchLabel}
+                    placeholder={searchLabel}
+                    aria-controls={listId}
+                    aria-activedescendant={activeId}
+                    value={query}
+                    onChange={(event) => setPicker({ ...picker, query: event.currentTarget.value })}
+                    onKeyDown={(event) => {
+                      if (navigate(event.nativeEvent)) event.preventDefault()
+                    }}
+                  />
+                </div>
+              )}
+              <div
+                id={listId}
+                className={styles.referenceOptions}
+                role="listbox"
+                aria-label="可引用对象"
+                aria-activedescendant={activeId}
+                aria-busy={pending}
+              >
+                {candidates.map((candidate, index) => {
+                  const Icon =
+                    candidate.kind === 'platform-user' ? UserRound : candidate.kind === 'channel' ? Hash : PackageOpen
+                  return (
+                    <Pressable
+                      id={`${listId}-${index}`}
+                      role="option"
+                      tabIndex={-1}
+                      aria-selected={index === activeIndex}
+                      key={`${candidate.kind}:${candidate.targetId}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onMouseMove={() => setHighlighted(candidate)}
+                      onClick={() => choose(candidate)}
+                    >
+                      <Icon size={15} aria-hidden />
+                      <span>
+                        <strong>{candidate.label}</strong>
+                        <small>{candidate.detail}</small>
+                      </span>
+                    </Pressable>
+                  )
+                })}
+                {notice || !candidates.length ? (
+                  <p role="status">
+                    {notice ??
+                      (pending
+                        ? '正在查找成员…'
+                        : query
+                          ? '没有匹配的结果'
+                          : category === 'all'
+                            ? '暂无可引用的对象'
+                            : `暂无可引用的${label}`)}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </Popover>
+        {footer}
+      </div>
     </>
   )
 }
@@ -553,6 +590,7 @@ export function PromptReferenceEditor({
   placeholder,
   labelHidden = false,
   fill = false,
+  footer,
 }: {
   readonly value: PromptDocumentV1
   readonly onChange: (document: PromptDocumentV1, plainText: string) => void
@@ -564,18 +602,12 @@ export function PromptReferenceEditor({
   readonly labelHidden?: boolean
   /** Stretch to the parent's height (full-screen editing) instead of capping at twenty lines. */
   readonly fill?: boolean
+  readonly footer?: ReactNode
 }) {
   const useProductStore = useProductRuntime().store
 
-  const wrapperRef = useRef<HTMLDivElement>(null)
-  const channels = useProductStore((state) => state.channels)
-  const connections = useProductStore((state) => state.connections)
-  const extensions = useProductStore((state) => state.extensions)
   const [knownUsers, setKnownUsers] = useState<ReadonlyMap<string, PlatformUser>>(new Map())
   const [resolvedUserIds, setResolvedUserIds] = useState<ReadonlySet<string>>(new Set())
-  const [userCandidates, setUserCandidates] = useState<readonly PlatformUser[]>([])
-  const [category, setCategory] = useState<'all' | ReferenceKind>('all')
-  const [query, setQuery] = useState('')
   const fieldId = `prompt-reference-${useId()}`
   const descriptionId = `${fieldId}-description`
 
@@ -594,10 +626,12 @@ export function PromptReferenceEditor({
     let active = true
     void Promise.all(
       userReferences.map(async (reference) => {
-        const result = await useProductStore
-          .getState()
-          .listPlatformUsers({ query: reference.labelSnapshot, limit: 100 })
-        return { reference, user: result.items.find((item) => item.identityId === reference.targetId) }
+        // The fallback label is local UI text, not a searchable platform name.
+        const name = reference.labelSnapshot
+        const query = name === unnamedMember || name === '未命名用户' ? '' : name.slice(0, 80)
+        const result = await useProductStore.getState().listPlatformUsers({ ...(query ? { query } : {}), limit: 100 })
+        const user = result.items.find((item) => item.identityId === reference.targetId)
+        return { reference, user, complete: !result.nextCursor }
       }),
     )
       .then((results) => {
@@ -609,7 +643,7 @@ export function PromptReferenceEditor({
         })
         setResolvedUserIds((current) => {
           const next = new Set(current)
-          userReferences.forEach((reference) => next.add(reference.targetId))
+          for (const { reference, complete } of results) if (complete) next.add(reference.targetId)
           return next
         })
       })
@@ -618,65 +652,6 @@ export function PromptReferenceEditor({
       active = false
     }
   }, [userReferenceSignature])
-
-  useEffect(() => {
-    if (category !== 'all' && category !== 'platform-user') return
-    let active = true
-    const timer = window.setTimeout(() => {
-      void useProductStore
-        .getState()
-        .listPlatformUsers({ ...(query ? { query } : {}), limit: 30 })
-        .then((result) => {
-          if (!active) return
-          setUserCandidates(result.items)
-          setKnownUsers(
-            (current) => new Map([...current, ...result.items.map((item) => [item.identityId, item] as const)]),
-          )
-        })
-        .catch(() => undefined)
-    }, 160)
-    return () => {
-      active = false
-      window.clearTimeout(timer)
-    }
-  }, [category, query])
-
-  const candidates = useMemo<readonly Candidate[]>(() => {
-    const normalized = query.toLocaleLowerCase('zh-CN')
-    const include = (label: string): boolean => !normalized || label.toLocaleLowerCase('zh-CN').includes(normalized)
-    const users = userCandidates.map((user) => ({
-      kind: 'platform-user' as const,
-      targetId: user.identityId,
-      label: user.displayName?.trim() || '未命名用户',
-      detail: `${user.adapter.displayName} · ${user.connection.displayName}${user.historicalOnly ? ' · 仅历史记录' : ''}`,
-    }))
-    const channelItems = channels
-      .filter((channel) => include(channel.name))
-      .map((channel) => {
-        const connection = connections.find((item) => item.id === channel.connectionId)
-        return {
-          kind: 'channel' as const,
-          targetId: channel.id,
-          label: channel.name,
-          detail: `${connection?.adapter ?? '已移除的适配器'} · ${channel.connectionName}`,
-        }
-      })
-    const extensionItems = extensions
-      .filter((extension) => include(extension.name))
-      .map((extension) => ({
-        kind: 'extension' as const,
-        targetId: extension.id,
-        label: extension.name,
-        detail:
-          currentAgentId && extension.activations.some((activation) => activation.agentId === currentAgentId)
-            ? '已启用'
-            : '未启用',
-      }))
-    if (category === 'platform-user') return users
-    if (category === 'channel') return channelItems
-    if (category === 'extension') return extensionItems
-    return [...users, ...channelItems, ...extensionItems]
-  }, [category, channels, connections, currentAgentId, extensions, query, userCandidates])
 
   const initialConfig = useMemo(
     () => ({
@@ -704,7 +679,7 @@ export function PromptReferenceEditor({
       </p>
       <ReferenceResolutionContext.Provider value={{ currentAgentId, knownUsers, resolvedUserIds }}>
         <LexicalComposer initialConfig={initialConfig}>
-          <div className={styles.editorFrame} ref={wrapperRef}>
+          <div className={styles.editorFrame}>
             <RichTextPlugin
               contentEditable={
                 <ContentEditable
@@ -720,15 +695,7 @@ export function PromptReferenceEditor({
               ErrorBoundary={LexicalErrorBoundary}
             />
             <HistoryPlugin />
-            <EditorController
-              value={value}
-              onChange={onChange}
-              wrapperRef={wrapperRef}
-              candidates={candidates}
-              category={category}
-              setCategory={setCategory}
-              setQuery={setQuery}
-            />
+            <EditorController value={value} onChange={onChange} footer={footer} />
           </div>
         </LexicalComposer>
       </ReferenceResolutionContext.Provider>

@@ -16,7 +16,6 @@ declare const styles: {
   readonly personaCard: string
   readonly personaEditor: string
   readonly personaEditorBar: string
-  readonly personaEditorFoot: string
   readonly personaFolded: string
   readonly personaFoot: string
   readonly personaOverlay: string

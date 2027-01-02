@@ -1149,34 +1149,25 @@ export function PersonaSection({
         description="它是谁、怎么说话、在群里负责什么"
         placeholder="它是谁、怎么说话、在群里负责什么"
         onChange={setPersona}
+        footer={
+          <Button size="small" onClick={() => onEditingChange(false)}>
+            完成
+          </Button>
+        }
       />
     )
     body = (
       <div className={styles.personaEditor}>
         <div className={styles.personaEditorBar}>
-          <span className={styles.note}>输入 @ 可以引用成员、频道或扩展</span>
+          <span className={styles.note}>在行首或空格后输入 @ 可引用成员、频道或扩展</span>
           <IconButton label="全屏编辑" size="small" onClick={() => setFullscreen(true)}>
             <Maximize2 size={15} />
           </IconButton>
         </div>
         {fullscreen ? <p className={styles.note}>正在全屏编辑设定。</p> : editor}
-        <div className={styles.personaEditorFoot}>
-          <Button size="small" onClick={() => onEditingChange(false)}>
-            完成
-          </Button>
-        </div>
-        <Overlay
-          open={fullscreen}
-          onOpenChange={setFullscreen}
-          label="全屏编辑设定"
-          className={styles.personaOverlay}
-          onEscapeKeyDown={(event) => {
-            // An open @ menu closes first; the next Escape leaves full screen.
-            if (document.querySelector('[data-reference-menu-placement]')) event.preventDefault()
-          }}
-        >
+        <Overlay open={fullscreen} onOpenChange={setFullscreen} label="全屏编辑设定" className={styles.personaOverlay}>
           <div className={styles.personaEditorBar}>
-            <span className={styles.note}>输入 @ 可以引用成员、频道或扩展</span>
+            <span className={styles.note}>在行首或空格后输入 @ 可引用成员、频道或扩展</span>
             <IconButton label="退出全屏" size="small" onClick={() => setFullscreen(false)}>
               <Minimize2 size={15} />
             </IconButton>
